@@ -5,7 +5,7 @@ import jwt from "jsonwebtoken";
 
 const { Pool } = pg;
 
-const PORT = parseInt(process.env.COLLAB_PORT || "8891", 10);
+const PORT = parseInt(process.env.PORT || process.env.COLLAB_PORT || "8891", 10);
 const JWT_SECRET = process.env.JWT_SECRET || "your_secret_key";
 
 const pool = new Pool({
