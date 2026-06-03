@@ -7,8 +7,12 @@ const { Pool } = pg;
 
 const PORT = parseInt(process.env.PORT || process.env.COLLAB_PORT || "8891", 10);
 const JWT_SECRET = process.env.JWT_SECRET || "your_secret_key";
-// Django is reached by service name inside the docker network. Override
-// via env for non-compose deploys.
+// Django is reached by the `python` service name inside the docker-compose
+// network, which only resolves there. Every non-compose deploy (Railway,
+// etc.) MUST set DJANGO_BASE_URL (e.g. https://<backend-django-host>/api/v2);
+// otherwise the role-check fetch in onLoadDocument fails with
+// `ENOTFOUND python` and, since that check is fail-closed, every note
+// document load is rejected.
 const DJANGO_BASE_URL = process.env.DJANGO_BASE_URL || "http://python:8890/api/v2";
 
 const pool = new Pool({
@@ -149,6 +153,7 @@ const server = new Hocuspocus({
 });
 
 async function start() {
+    console.log(`[collab] Django base URL for role checks: ${DJANGO_BASE_URL}`);
     await ensureTable();
     await server.listen();
     console.log(`[collab] Hocuspocus server running on port ${PORT}`);
