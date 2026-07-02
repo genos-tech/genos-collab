@@ -1,0 +1,32 @@
+name: CI
+
+# New workflow (the monorepo had none for collab). Minimal gate: install deps and
+# syntax-check the entry point. There are no tests/lint in package.json yet — add
+# a `test`/`lint` script and a step here when they exist.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: collab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  collab:
+    name: collab (smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # Matches the Dockerfile (node:22-slim).
+          node-version: 22
+      # No committed package-lock.json today, so `npm install` (not `npm ci`) and
+      # no npm cache (setup-node's cache needs a lockfile). Once a lockfile is
+      # committed, add `cache: npm` + `cache-dependency-path: package-lock.json`
+      # and switch to `npm ci`.
+      - run: npm install
+      - name: Syntax check entry point
+        run: node --check server.js
