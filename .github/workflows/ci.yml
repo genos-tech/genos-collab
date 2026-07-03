@@ -23,10 +23,10 @@ jobs:
         with:
           # Matches the Dockerfile (node:22-slim).
           node-version: 22
-      # No committed package-lock.json today, so `npm install` (not `npm ci`) and
-      # no npm cache (setup-node's cache needs a lockfile). Once a lockfile is
-      # committed, add `cache: npm` + `cache-dependency-path: package-lock.json`
-      # and switch to `npm ci`.
-      - run: npm install
+          cache: npm
+          cache-dependency-path: package-lock.json
+      # Lockfile is committed, so use `npm ci` (clean, reproducible install from
+      # package-lock.json) + setup-node's npm cache.
+      - run: npm ci
       - name: Syntax check entry point
         run: node --check server.js
