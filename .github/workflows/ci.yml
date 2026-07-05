@@ -30,3 +30,40 @@ jobs:
       - run: npm ci
       - name: Syntax check entry point
         run: node --check server.js
+
+  # Build + deploy to GCP Cloud Run on merge to main, gated on the collab
+  # smoke job. GCP had no CD for this service before this — a merge only
+  # reached GCP via a manual rebuild. Railway is unaffected (its own git
+  # auto-deploy). Keyless via WIF (repo secrets GCP_WIF_PROVIDER +
+  # GCP_DEPLOY_SA, same as genos-api).
+  deploy:
+    name: deploy to Cloud Run
+    needs: [collab]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # mint the WIF OIDC token
+    env:
+      GCP_PROJECT: amplified-album-496413-t2
+      GCP_REGION: asia-northeast1
+      AR: asia-northeast1-docker.pkg.dev/amplified-album-496413-t2/genos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate to Google Cloud (keyless WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Build + push collab image (amd64 — Cloud Run requires it)
+        run: |
+          gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
+          docker build --platform linux/amd64 -t "$AR/collab:${GITHUB_SHA}" -t "$AR/collab:latest" .
+          docker push "$AR/collab:${GITHUB_SHA}"
+          docker push "$AR/collab:latest"
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud run deploy genos-collab \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --image "$AR/collab:${GITHUB_SHA}"
