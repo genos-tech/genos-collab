@@ -133,3 +133,5 @@ on push / PR: `npm install` then `node --check server.js` (syntax check). There
 are no tests or lint scripts yet — add a `test`/`lint` script to `package.json`
 and a matching CI step when they exist. Once a `package-lock.json` is committed,
 switch CI to `npm ci` with `cache: npm`.
+
+<!-- CI skip-path probe: docs-only change; PR closed after verification -->
