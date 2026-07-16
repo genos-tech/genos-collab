@@ -3,6 +3,15 @@ name: CI
 # New workflow (the monorepo had none for collab). Minimal gate: install deps and
 # syntax-check the entry point. There are no tests/lint in package.json yet — add
 # a `test`/`lint` script and a step here when they exist.
+#
+# Path filtering happens INSIDE the workflow (the `changes` job below +
+# job-level `if`), NOT via `on.pull_request.paths`. `collab (smoke)` is the
+# required-check context in the (currently disabled) branch ruleset; a
+# trigger-level filter would leave that check "Expected" forever on a
+# docs-only PR and block its merge, whereas a job skipped by an `if`
+# condition reports success. Pushes to main are never filtered — the deploy
+# job below rides `needs: collab`, and a detection bug must never be able
+# to skip a deploy.
 
 on:
   push:
@@ -14,8 +23,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Classifies the PR's changed files so docs-only PRs skip the smoke job.
+  # FAIL-OPEN by construction: any API hiccup, or any event that is not a
+  # pull_request, yields code=true — an unnecessary extra run is noise, but
+  # a silently green-skipped check would be a correctness bug. The inert
+  # list is a deliberately narrow denylist (never an allowlist: a new
+  # top-level config file must default to running CI).
+  changes:
+    name: detect relevant changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Classify changed files (fail-open)
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
+            --paginate --jq '.[].filename') || files=""
+          if [ -z "$files" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "changed files:"; printf '%s\n' "$files"
+          if printf '%s\n' "$files" | grep -Evq '^docs/|\.md$|^LICENSE|^\.gitignore$'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   collab:
     name: collab (smoke)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
