@@ -6,7 +6,24 @@ import jwt from "jsonwebtoken";
 const { Pool } = pg;
 
 const PORT = parseInt(process.env.PORT || process.env.COLLAB_PORT || "8891", 10);
-const JWT_SECRET = process.env.JWT_SECRET || "your_secret_key";
+
+// This secret VERIFIES every connecting client's JWT (see onAuthenticate).
+// It used to fall back to a public dev value — which, had the env var
+// ever been dropped in production, would have let anyone forge a token
+// for any user and edit any note they can name. Required unconditionally
+// now (no NODE_ENV sniffing — the GCP Dockerfile doesn't set it): the
+// docker-compose dev stack already provides JWT_SECRET, so the only
+// setup that breaks is a bare `node server.js` with no env, and that
+// breaks loudly at boot instead of silently accepting forged tokens.
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+    console.error(
+        "[collab] FATAL: JWT_SECRET is unset — client tokens cannot be " +
+            "verified. Set JWT_SECRET to the same value as the api/sockets " +
+            "JWT_SECRET_KEY."
+    );
+    process.exit(1);
+}
 // Django is reached by the `python` service name inside the docker-compose
 // network, which only resolves there. Every non-compose deploy (Railway,
 // etc.) MUST set DJANGO_BASE_URL (e.g. https://<backend-django-host>/api/v2);
