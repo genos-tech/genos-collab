@@ -7,48 +7,59 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 22, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~165 lines, no framework beyond Hocuspocus)
+- **Entry point:** [`server.js`](server.js) (~175 lines, no framework beyond Hocuspocus)
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
-- **AuthZ:** per-note role check delegated to Django (fail-closed)
+- **AuthZ:** per-document check delegated to Django (fail-closed, default-deny)
 
 ## How it works
 
-1. **Connect / authenticate.** On each connection `onAuthenticate` verifies the
-   client's JWT with `JWT_SECRET` (HS256). The raw token is stashed on the
-   connection context so it can be forwarded to Django later without
-   re-verifying. An invalid or missing token rejects the connection.
+1. **Authenticate and authorize, together, per document.** `onAuthenticate`
+   verifies the client's JWT with `JWT_SECRET` (HS256), then asks Django
+   whether this user may open *this* document
+   (`POST {DJANGO_BASE_URL}/collab/access/check/` with `{document_name}`).
+   Either failure rejects the connection.
 
-2. **Authorize per document.** When a client opens a document, `onLoadDocument`
-   maps the document name to a note and asks Django whether this user may access
-   it (`POST {DJANGO_BASE_URL}/note/role/check/`). Only note documents are
-   gated; other document names pass through unchanged (see below).
+   **Both halves must live in this hook.** Hocuspocus keys its hook payloads
+   by `documentName` and re-runs `onAuthenticate` for every document a
+   connection opens, whereas `onLoadDocument` fires only on a *cold* load —
+   `Hocuspocus.createDocument` returns an already-cached document before
+   `loadDocument` is reached. Authorizing in `onLoadDocument` therefore
+   skipped the check entirely for any document somebody already had open,
+   which is precisely the interesting case for a shared note.
 
    The check is **fail-closed**: a transport error or any unexpected response
-   rejects the load. A Django outage denies access rather than leaking every
-   document.
+   rejects the connection. A Django outage denies access rather than leaking
+   every document.
 
-3. **Load / store state.** The
+   Django owns the document-name grammar, so a new collaborative surface is
+   a change in one repo. This server no longer parses prefixes.
+
+2. **Load / store state.** The
    [`@hocuspocus/extension-database`](https://tiptap.dev/docs/hocuspocus/server/extensions#database)
    extension loads the existing Yjs state from `yjs_documents` on open and
    upserts the merged state back on change (keyed by `document_name`).
 
 ## Document naming convention
 
-The document name a client opens determines whether — and how — it is
-authorized. The note-type ids match the Django constants in
-`origin/views/utils/note_role.py`:
+Every document name is `<prefix>:<positive integer>`. **The grammar is defined
+and enforced in Django**, in `origin/views/note/collab_access_views.py` — this
+server forwards the name and does not interpret it.
 
-| Prefix        | Note type       | Authorization                     |
-| ------------- | --------------- | --------------------------------- |
-| `my-note:<id>`   | 1 — Personal | Django role check (gated)         |
-| `task-note:<id>` | 2 — Task     | Django role check (gated)         |
-| `chat-note:<id>` | 3 — Chat     | Django role check (gated)         |
-| `task-body:<id>` | —            | Passthrough (allow-all, legacy)   |
-| anything else    | —            | Passthrough (allow-all, legacy)   |
+| Prefix           | Authorized by                                    |
+| ---------------- | ------------------------------------------------ |
+| `my-note:<id>`   | note ACL (`get_effective_role`)                  |
+| `task-note:<id>` | note ACL (`get_effective_role`)                  |
+| `chat-note:<id>` | note ACL (`get_effective_role`)                  |
+| `task-body:<id>` | task ACL — project members, assignee, reporter   |
+| anything else    | **denied**                                       |
 
-Gating the passthrough document types is a separate follow-up; today they keep
-their pre-existing allow-all behavior (any authenticated client may open them).
+Unknown prefixes are refused. That default used to be the opposite: this server
+parsed the three note prefixes itself and passed *everything else* through
+unauthenticated, which included `task-body:` — a document the client opens for
+every task. Any valid token could therefore read and write the body of any task
+in any project. Adding a collaborative surface now means teaching Django a
+prefix; forgetting to costs availability, not confidentiality.
 
 ## Environment variables
 
@@ -56,7 +67,7 @@ their pre-existing allow-all behavior (any authenticated client may open them).
 | ---------------- | ------------------ | --------------------------------------------------------------------- |
 | `PORT`           | `8891`             | Listen port. Railway injects this. `COLLAB_PORT` is an alias.         |
 | `JWT_SECRET`     | `your_secret_key`  | **Must match the Django backend's JWT secret.** Set a real value.     |
-| `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the note role check. **Required off docker-compose.** |
+| `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |
 | `PG_PORT`        | `5432`             | Postgres port.                                                        |
 | `PG_DATABASE`    | `chat_app`         | Database name.                                                        |
@@ -67,7 +78,7 @@ their pre-existing allow-all behavior (any authenticated client may open them).
 > The default `http://python:8890/api/v2` only resolves on the docker-compose
 > network (where the Django service is named `python`). Every other deploy
 > **must** set `DJANGO_BASE_URL` (e.g. `https://<backend-django-host>/api/v2`).
-> If it's wrong, the role-check fetch fails with `ENOTFOUND python`, and because
+> If it's wrong, the access-check fetch fails with `ENOTFOUND python`, and because
 > the check is fail-closed, **every note document load is rejected.**
 
 ## Persistence
