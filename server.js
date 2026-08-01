@@ -51,96 +51,87 @@ async function ensureTable() {
     console.log("[collab] yjs_documents table ready");
 }
 
-// Map a Hocuspocus `documentName` to (noteType, noteId). Returns null if
-// the document isn't a note — `task-body:` and unknown patterns fall
-// through to the legacy allow-all path. Note-type ids match the Django
-// constants in `views/utils/note_role.py` (1=Personal, 2=Task, 3=Chat).
-function parseNoteDocumentName(documentName) {
-    if (!documentName || typeof documentName !== "string") return null;
-    const colon = documentName.indexOf(":");
-    if (colon === -1) return null;
-    const prefix = documentName.slice(0, colon);
-    const idStr = documentName.slice(colon + 1);
-    const noteId = Number(idStr);
-    if (!Number.isFinite(noteId) || noteId <= 0) return null;
-    switch (prefix) {
-        case "my-note":
-            return { noteType: 1, noteId };
-        case "task-note":
-            return { noteType: 2, noteId };
-        case "chat-note":
-            return { noteType: 3, noteId };
-        default:
-            return null;
+// Ask Django whether `userId` may open `documentName`. Throws on deny —
+// every call site is a hook where throwing is the refusal.
+//
+// Django owns the document-name grammar (`views/note/collab_access_views.py`).
+// This file used to parse the `my-note:` / `task-note:` / `chat-note:`
+// prefixes itself and map them to Django's numeric note-type constants by
+// hand — a duplicated grammar across two repos, whose default for an
+// unrecognised prefix was ALLOW. `task-body:` fell into that default, so
+// any valid token could read and write any task's body.
+async function assertMayOpen(documentName, context) {
+    const token = context && context.token;
+    if (!token) {
+        console.warn("[collab] denied: no token in context");
+        throw new Error("Authentication required");
     }
+
+    let res;
+    try {
+        res = await fetch(`${DJANGO_BASE_URL}/collab/access/check/`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ document_name: documentName }),
+        });
+    } catch (err) {
+        // Fail-closed on transport errors. A Django outage must not become
+        // a free-for-all read of every document.
+        console.error("[collab] access check fetch failed:", err);
+        throw new Error("Permission check failed");
+    }
+
+    if (res.status === 200) return;
+    if (res.status === 400 || res.status === 403 || res.status === 404) {
+        console.warn(
+            `[collab] denied user=${context.userId} doc=${documentName} status=${res.status}`,
+        );
+        throw new Error("Access denied");
+    }
+    console.error(
+        `[collab] access check returned unexpected status=${res.status} for doc=${documentName}`,
+    );
+    throw new Error("Permission check failed");
 }
 
 const server = new Hocuspocus({
     port: PORT,
     address: "0.0.0.0",
 
-    async onAuthenticate({ token }) {
+    // Runs PER DOCUMENT, not per socket: Hocuspocus keys its hook payloads
+    // by `documentName` and re-runs this for each one a connection opens
+    // (`ClientConnection.ts` — the Authentication message carries the
+    // document name, and `setUpNewConnection` is deferred until this
+    // resolves).
+    //
+    // That is exactly why the authorization check belongs HERE and not in
+    // `onLoadDocument`. `onLoadDocument` only fires on a COLD load:
+    // `Hocuspocus.createDocument` returns an already-cached document
+    // before `loadDocument` — where the hook lives — is ever reached. So
+    // the Django role check was skipped for any note somebody already had
+    // open, which is precisely the interesting case for a shared note. A
+    // second user could join a colleague's open document with no check at
+    // all, read and write.
+    async onAuthenticate({ token, documentName }) {
         if (!token) {
             throw new Error("Authentication required");
         }
 
+        let decoded;
         try {
-            const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
-            // Stash the raw token in the connection context so `onLoadDocument`
-            // can forward it to Django without re-verifying.
-            return {
-                userId: decoded.user_id,
-                token,
-            };
+            decoded = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
         } catch {
             throw new Error("Invalid or expired token");
         }
-    },
 
-    async onLoadDocument({ documentName, context }) {
-        // Only note documents go through the role gate. `task-body:` and
-        // any other prefix fall through unchanged (no behaviour change vs
-        // pre-1.5). Gating those is a separate follow-up.
-        const parsed = parseNoteDocumentName(documentName);
-        if (!parsed) return;
-
-        const token = context && context.token;
-        if (!token) {
-            console.warn("[collab] onLoadDocument denied: no token in context");
-            throw new Error("Authentication required");
-        }
-
-        let res;
-        try {
-            res = await fetch(`${DJANGO_BASE_URL}/note/role/check/`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({
-                    note_type: parsed.noteType,
-                    note_id: parsed.noteId,
-                }),
-            });
-        } catch (err) {
-            // Fail-closed on transport errors. A Django outage shouldn't be
-            // a free-for-all read of every document.
-            console.error("[collab] note role check fetch failed:", err);
-            throw new Error("Permission check failed");
-        }
-
-        if (res.status === 200) return; // allowed
-        if (res.status === 403 || res.status === 404) {
-            console.warn(
-                `[collab] onLoadDocument denied user=${context.userId} doc=${documentName} status=${res.status}`,
-            );
-            throw new Error("Access denied");
-        }
-        console.error(
-            `[collab] note role check returned unexpected status=${res.status} for doc=${documentName}`,
-        );
-        throw new Error("Permission check failed");
+        // A valid signature only says WHO you are. Django says what you
+        // may open.
+        const context = { userId: decoded.user_id, token };
+        await assertMayOpen(documentName, context);
+        return context;
     },
 
     extensions: [
