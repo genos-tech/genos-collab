@@ -2,6 +2,7 @@ import { Hocuspocus } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
 import pg from "pg";
 import jwt from "jsonwebtoken";
+import { logger } from "./logger.js";
 
 const { Pool } = pg;
 
@@ -17,8 +18,8 @@ const PORT = parseInt(process.env.PORT || process.env.COLLAB_PORT || "8891", 10)
 // breaks loudly at boot instead of silently accepting forged tokens.
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
-    console.error(
-        "[collab] FATAL: JWT_SECRET is unset — client tokens cannot be " +
+    logger.error(
+        "FATAL: JWT_SECRET is unset — client tokens cannot be " +
             "verified. Set JWT_SECRET to the same value as the api/sockets " +
             "JWT_SECRET_KEY."
     );
@@ -48,7 +49,7 @@ async function ensureTable() {
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );
   `);
-    console.log("[collab] yjs_documents table ready");
+    logger.info("yjs_documents table ready");
 }
 
 // Ask Django whether `userId` may open `documentName`. Throws on deny —
@@ -63,7 +64,7 @@ async function ensureTable() {
 async function assertMayOpen(documentName, context) {
     const token = context && context.token;
     if (!token) {
-        console.warn("[collab] denied: no token in context");
+        logger.warn("denied: no token in context");
         throw new Error("Authentication required");
     }
 
@@ -80,19 +81,19 @@ async function assertMayOpen(documentName, context) {
     } catch (err) {
         // Fail-closed on transport errors. A Django outage must not become
         // a free-for-all read of every document.
-        console.error("[collab] access check fetch failed:", err);
+        logger.error("access check fetch failed:", err);
         throw new Error("Permission check failed");
     }
 
     if (res.status === 200) return;
     if (res.status === 400 || res.status === 403 || res.status === 404) {
-        console.warn(
-            `[collab] denied user=${context.userId} doc=${documentName} status=${res.status}`,
+        logger.warn(
+            `denied user=${context.userId} doc=${documentName} status=${res.status}`,
         );
         throw new Error("Access denied");
     }
-    console.error(
-        `[collab] access check returned unexpected status=${res.status} for doc=${documentName}`,
+    logger.error(
+        `access check returned unexpected status=${res.status} for doc=${documentName}`,
     );
     throw new Error("Permission check failed");
 }
@@ -161,13 +162,13 @@ const server = new Hocuspocus({
 });
 
 async function start() {
-    console.log(`[collab] Django base URL for role checks: ${DJANGO_BASE_URL}`);
+    logger.info(`Django base URL for role checks: ${DJANGO_BASE_URL}`);
     await ensureTable();
     await server.listen();
-    console.log(`[collab] Hocuspocus server running on port ${PORT}`);
+    logger.info(`Hocuspocus server running on port ${PORT}`);
 }
 
 start().catch((err) => {
-    console.error("[collab] Failed to start:", err);
+    logger.error("Failed to start:", err);
     process.exit(1);
 });
