@@ -1,8 +1,10 @@
-// Server-side body replace: genos-api's half of a task-body write.
+// Server-side body replace: genos-api's half of a task-body or note-body
+// write.
 //
 // A task body lives in TWO stores: Django's `TaskMaster.content` (what the
 // agent / MCP `update_task` tool writes) and the Yjs doc this server
-// persists as `task-body:<id>`. The editor seeds from `content` ONLY while
+// persists as `task-body:<id>`. A note is the same, with its `body` and
+// `my-note:<id>` / `task-note:<id>` (MIP-697). The editor seeds from `content` ONLY while
 // the Yjs doc is empty, so once a task had been opened an API body write
 // never reached it: the stale doc kept rendering, and the next keystroke
 // autosaved the old body back over the new one (MIP-694).
@@ -45,10 +47,10 @@ export const TRANSACTION_ORIGIN = "api-body-replace";
 // Same fragment name every collaborative editor binds
 // (genos-frontend `useCollaborativeBlockNote.ts`).
 const FRAGMENT_NAME = "document-store";
-// Only task bodies are written server-side today. A note's Django body has
-// the same gap, but nothing in genos-api calls this for notes yet, so the
-// door stays shut until something does.
-const ALLOWED_DOCUMENT = /^task-body:[1-9][0-9]*$/;
+// The docs genos-api writes a body into: a task body (`update_task`,
+// MIP-694) and a personal or task note (`update_note`, MIP-697). Chat
+// notes stay shut — nothing in genos-api writes their body.
+const ALLOWED_DOCUMENT = /^(task-body|my-note|task-note):[1-9][0-9]*$/;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 // Schema holder only — never mounted. Mirrors the task editor's schema
@@ -128,7 +130,7 @@ export async function handleReplaceBlocks({ request, instance, secret, logger })
         const payload = await readJson(request);
         const { documentName, blocks } = payload || {};
         if (typeof documentName !== "string" || !ALLOWED_DOCUMENT.test(documentName)) {
-            throw new HttpError(400, "documentName must be task-body:<id>");
+            throw new HttpError(400, "documentName must be task-body:, my-note: or task-note:<id>");
         }
         if (!Array.isArray(blocks)) throw new HttpError(400, "blocks must be an array");
 

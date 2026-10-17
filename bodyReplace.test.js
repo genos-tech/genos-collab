@@ -140,12 +140,24 @@ test("refuses a missing token and a token signed with another secret", async () 
     assert.equal((await post({ documentName: DOC, blocks: RICH }, forged)).status, 401);
 });
 
-test("only task-body documents can be written", async () => {
-    for (const documentName of ["my-note:1", "task-note:1", "task-body:abc", "task-body:0", "", 5]) {
+test("personal and task note docs are written like task bodies (MIP-697)", async () => {
+    for (const name of ["my-note:31", "task-note:32"]) {
+        seedStaleDoc(name);
+        const res = await post({ documentName: name, blocks: RICH });
+        assert.equal(res.status, 200, name);
+        const doc = persisted(name);
+        assert.deepEqual(yDocToBlocks(editor, doc, FRAGMENT).map((b) => b.type), ["heading", "paragraph", "codeBlock", "table"]);
+        assert.equal(doc.getMap("threads").size, 1, `${name}: comment threads must survive`);
+    }
+});
+
+test("only task-body, my-note and task-note documents can be written", async () => {
+    const refused = ["chat-note:1", "task-body:abc", "task-body:0", "my-note:", "task-note:-1", "my-note:1:x", "", 5];
+    for (const documentName of refused) {
         const res = await post({ documentName, blocks: RICH });
         assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(documentName)}`);
     }
-    assert.ok(!stored.has("my-note:1"));
+    assert.ok(!stored.has("chat-note:1"));
 });
 
 test("rejects malformed bodies and non-POST methods", async () => {

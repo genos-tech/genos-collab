@@ -41,7 +41,7 @@ and reconnects.
    upserts the merged state back on change (keyed by `document_name`).
 
 3. **Server-side body writes.** genos-api's `update_task` (agent / MCP) saves
-   `TaskMaster.content`, then calls
+   `TaskMaster.content` (and `update_note` a note's `body`), then calls
    `POST /internal/documents/replace-blocks` with `{documentName, blocks}`
    ([`bodyReplace.js`](bodyReplace.js)). The blocks are applied *into* the
    live Yjs doc as one diffed transaction through a Hocuspocus direct
@@ -53,8 +53,9 @@ and reconnects.
 
    The caller authenticates with a short-lived HS256 JWT signed with the
    shared secret and carrying `aud: "genos-collab-internal"`. A user access
-   token (no `aud`) is refused, and only `task-body:<id>` documents can be
-   written.
+   token (no `aud`) is refused, and only `task-body:<id>`, `my-note:<id>` and
+   `task-note:<id>` documents can be written (genos-api's `update_task` and
+   `update_note`; MIP-697 added the two note prefixes).
 
 ## Document naming convention
 
