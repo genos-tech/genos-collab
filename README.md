@@ -7,7 +7,7 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 22, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~175 lines, no framework beyond Hocuspocus)
+- **Entry point:** [`server.js`](server.js) (~195 lines, no framework beyond Hocuspocus), plus [`bodyReplace.js`](bodyReplace.js) for server-side body writes
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
 - **AuthZ:** per-document check delegated to Django (fail-closed, default-deny)
@@ -39,6 +39,22 @@ and reconnects.
    [`@hocuspocus/extension-database`](https://tiptap.dev/docs/hocuspocus/server/extensions#database)
    extension loads the existing Yjs state from `yjs_documents` on open and
    upserts the merged state back on change (keyed by `document_name`).
+
+3. **Server-side body writes.** genos-api's `update_task` (agent / MCP) saves
+   `TaskMaster.content`, then calls
+   `POST /internal/documents/replace-blocks` with `{documentName, blocks}`
+   ([`bodyReplace.js`](bodyReplace.js)). The blocks are applied *into* the
+   live Yjs doc as one diffed transaction through a Hocuspocus direct
+   connection, so open editors get the change as a normal broadcast, stale
+   IndexedDB replicas converge on their next sync, and the doc's comment
+   threads are untouched. Without it, the editor (which seeds from
+   `content` only while the doc is empty) kept showing the old body, and
+   the next keystroke autosaved the old body back.
+
+   The caller authenticates with a short-lived HS256 JWT signed with the
+   shared secret and carrying `aud: "genos-collab-internal"`. A user access
+   token (no `aud`) is refused, and only `task-body:<id>` documents can be
+   written.
 
 ## Document naming convention
 
@@ -140,7 +156,7 @@ variables (or point them at a Railway Postgres) as service variables.
 ## CI
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs a minimal smoke gate
-on push / PR: `npm install` then `node --check server.js` (syntax check). There
-are no tests or lint scripts yet — add a `test`/`lint` script to `package.json`
-and a matching CI step when they exist. Once a `package-lock.json` is committed,
-switch CI to `npm ci` with `cache: npm`.
+on push / PR: `npm ci`, `node --check server.js`, `npm test` (Node's built-in
+runner; [`bodyReplace.test.js`](bodyReplace.test.js) drives a real Hocuspocus
+over HTTP with an in-memory store), and a Docker build that imports each
+module from the image, since the `Dockerfile` copies source files by name.

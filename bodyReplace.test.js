@@ -1,0 +1,167 @@
+// Tests for the server-side body replace (MIP-694). Uses Node's built-in
+// test runner (`npm test`) against a REAL Hocuspocus listening on a random
+// port, with an in-memory Database extension standing in for Postgres —
+// so the HTTP hook, the direct connection and the store hook are all the
+// production code paths.
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { Hocuspocus } from "@hocuspocus/server";
+import { Database } from "@hocuspocus/extension-database";
+import { BlockNoteEditor } from "@blocknote/core";
+import { blocksToYDoc, yDocToBlocks } from "@blocknote/core/yjs";
+import jwt from "jsonwebtoken";
+import * as Y from "yjs";
+import { INTERNAL_AUDIENCE, REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
+
+const SECRET = "test-shared-secret";
+const FRAGMENT = "document-store";
+const DOC = "task-body:16";
+const quiet = { info() {}, warn() {}, error() {} };
+const editor = BlockNoteEditor.create();
+
+// Persisted state, keyed by document name (the `yjs_documents` table).
+const stored = new Map();
+let server;
+let baseUrl;
+
+before(async () => {
+    server = new Hocuspocus({
+        port: 0,
+        quiet: true,
+        async onRequest({ request, response, instance }) {
+            if ((request.url || "").split("?")[0] !== REPLACE_BLOCKS_PATH) return;
+            const { status, body } = await handleReplaceBlocks({ request, instance, secret: SECRET, logger: quiet });
+            response.writeHead(status, { "Content-Type": "application/json" });
+            response.end(JSON.stringify(body));
+            throw null;
+        },
+        extensions: [
+            new Database({
+                fetch: async ({ documentName }) => stored.get(documentName) ?? null,
+                store: async ({ documentName, state }) => {
+                    stored.set(documentName, new Uint8Array(state));
+                },
+            }),
+        ],
+    });
+    await server.listen();
+    baseUrl = `http://127.0.0.1:${server.address.port}`;
+});
+
+after(async () => {
+    await server.destroy();
+});
+
+const internalToken = (claims = {}) => jwt.sign({ aud: INTERNAL_AUDIENCE, ...claims }, SECRET, { expiresIn: 60 });
+
+const post = (body, token = internalToken()) =>
+    fetch(`${baseUrl}${REPLACE_BLOCKS_PATH}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify(body),
+    });
+
+const RICH = [
+    { type: "heading", props: { level: 2 }, content: "Summary" },
+    { type: "paragraph", content: [{ type: "text", text: "now ", styles: {} }, { type: "text", text: "bold", styles: { bold: true } }] },
+    { type: "codeBlock", props: { language: "python" }, content: "print(1)" },
+    {
+        type: "table",
+        content: {
+            type: "tableContent",
+            rows: [{ cells: [[{ type: "text", text: "a", styles: {} }]] }, { cells: [[{ type: "text", text: "b", styles: {} }]] }],
+        },
+    },
+];
+
+// A doc as a browser left it: an old body plus a comment thread.
+const seedStaleDoc = (name) => {
+    const doc = blocksToYDoc(editor, [{ type: "paragraph", content: "old stale body" }], FRAGMENT);
+    doc.getMap("threads").set("t1", new Y.Map([["id", "t1"]]));
+    stored.set(name, Y.encodeStateAsUpdate(doc));
+    return doc;
+};
+
+const persisted = (name) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, stored.get(name));
+    return doc;
+};
+
+test("replaces a stale body in place, persists it, and keeps comment threads", async () => {
+    const replica = seedStaleDoc(DOC);
+
+    const res = await post({ documentName: DOC, blocks: RICH });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true });
+
+    const doc = persisted(DOC);
+    const blocks = yDocToBlocks(editor, doc, FRAGMENT);
+    assert.deepEqual(blocks.map((b) => b.type), ["heading", "paragraph", "codeBlock", "table"]);
+    assert.equal(blocks[2].props.language, "python");
+    assert.deepEqual(blocks[1].content[1].styles, { bold: true });
+    assert.ok(!doc.getXmlFragment(FRAGMENT).toString().includes("old stale body"));
+    assert.equal(doc.getMap("threads").size, 1, "threads live in the same doc and must survive");
+
+    // A browser's IndexedDB replica from before the write converges on sync
+    // rather than merging the old body back.
+    Y.applyUpdate(replica, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(replica)));
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(replica, Y.encodeStateVector(doc)));
+    assert.deepEqual(yDocToBlocks(editor, replica, FRAGMENT).map((b) => b.type), ["heading", "paragraph", "codeBlock", "table"]);
+});
+
+test("an empty body becomes one empty paragraph", async () => {
+    seedStaleDoc("task-body:17");
+    const res = await post({ documentName: "task-body:17", blocks: [] });
+    assert.equal(res.status, 200);
+    const blocks = yDocToBlocks(editor, persisted("task-body:17"), FRAGMENT);
+    assert.deepEqual(blocks.map((b) => b.type), ["paragraph"]);
+    assert.deepEqual(blocks[0].content, []);
+});
+
+test("creates the doc when the task was never opened", async () => {
+    const res = await post({ documentName: "task-body:18", blocks: RICH });
+    assert.equal(res.status, 200);
+    assert.equal(yDocToBlocks(editor, persisted("task-body:18"), FRAGMENT)[0].type, "heading");
+});
+
+test("refuses a user access token (no internal audience)", async () => {
+    seedStaleDoc("task-body:19");
+    const before = stored.get("task-body:19");
+    const userToken = jwt.sign({ user_id: "u1", token_type: "access" }, SECRET, { expiresIn: 60 });
+    assert.equal((await post({ documentName: "task-body:19", blocks: RICH }, userToken)).status, 401);
+    assert.equal(stored.get("task-body:19"), before, "nothing written");
+});
+
+test("refuses a missing token and a token signed with another secret", async () => {
+    assert.equal((await post({ documentName: DOC, blocks: RICH }, null)).status, 401);
+    const forged = jwt.sign({ aud: INTERNAL_AUDIENCE }, "not-the-secret");
+    assert.equal((await post({ documentName: DOC, blocks: RICH }, forged)).status, 401);
+});
+
+test("only task-body documents can be written", async () => {
+    for (const documentName of ["my-note:1", "task-note:1", "task-body:abc", "task-body:0", "", 5]) {
+        const res = await post({ documentName, blocks: RICH });
+        assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(documentName)}`);
+    }
+    assert.ok(!stored.has("my-note:1"));
+});
+
+test("rejects malformed bodies and non-POST methods", async () => {
+    assert.equal((await post({ documentName: DOC, blocks: "nope" })).status, 400);
+    const bad = await fetch(`${baseUrl}${REPLACE_BLOCKS_PATH}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${internalToken()}` },
+        body: "{not json",
+    });
+    assert.equal(bad.status, 400);
+    const get = await fetch(`${baseUrl}${REPLACE_BLOCKS_PATH}`, { headers: { Authorization: `Bearer ${internalToken()}` } });
+    assert.equal(get.status, 405);
+});
+
+test("other HTTP paths keep Hocuspocus's default response", async () => {
+    const res = await fetch(`${baseUrl}/`);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "OK");
+});

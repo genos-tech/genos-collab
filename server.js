@@ -3,6 +3,7 @@ import { Database } from "@hocuspocus/extension-database";
 import pg from "pg";
 import jwt from "jsonwebtoken";
 import { logger } from "./logger.js";
+import { REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
 
 const { Pool } = pg;
 
@@ -133,6 +134,24 @@ const server = new Hocuspocus({
         const context = { userId: decoded.user_id, token };
         await assertMayOpen(documentName, context);
         return context;
+    },
+
+    // genos-api's server-side body write (MIP-694, see bodyReplace.js).
+    // Hocuspocus answers every plain HTTP request with "200 OK" unless a
+    // hook rejects; rejecting with an EMPTY error is its documented way to
+    // say "handled, send nothing else".
+    async onRequest({ request, response, instance }) {
+        const path = (request.url || "").split("?")[0];
+        if (path !== REPLACE_BLOCKS_PATH) return;
+        const { status, body } = await handleReplaceBlocks({
+            request,
+            instance,
+            secret: JWT_SECRET,
+            logger,
+        });
+        response.writeHead(status, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(body));
+        throw null;
     },
 
     extensions: [
