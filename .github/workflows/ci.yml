@@ -1,8 +1,8 @@
 name: CI
 
-# New workflow (the monorepo had none for collab). Minimal gate: install deps and
-# syntax-check the entry point. There are no tests/lint in package.json yet — add
-# a `test`/`lint` script and a step here when they exist.
+# New workflow (the monorepo had none for collab). Gate: install deps,
+# syntax-check the entry point, run `npm test` (node --test), and check the
+# Docker image carries every module server.js imports.
 #
 # Path filtering happens INSIDE the workflow (the `changes` job below +
 # job-level `if`), NOT via `on.pull_request.paths`. `collab (smoke)` is the
@@ -73,6 +73,15 @@ jobs:
       - run: npm ci
       - name: Syntax check entry point
         run: node --check server.js
+      - name: Tests
+        run: npm test
+      # The Dockerfile COPYs source files by name, so a new module that is
+      # imported but not copied boots fine here and dies in the image.
+      # Importing the entry's own modules from the built image catches that.
+      - name: Image ships every module server.js imports
+        run: |
+          docker build -t collab-ci .
+          docker run --rm --entrypoint node collab-ci -e "import('./bodyReplace.js').then(() => import('./logger.js'))"
 
   # Build + deploy to GCP Cloud Run on merge to main, gated on the collab
   # smoke job. GCP had no CD for this service before this — a merge only
