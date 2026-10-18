@@ -111,6 +111,44 @@ test("replaces a stale body in place, persists it, and keeps comment threads", a
     assert.deepEqual(yDocToBlocks(editor, replica, FRAGMENT).map((b) => b.type), ["heading", "paragraph", "codeBlock", "table"]);
 });
 
+// Every inline chip the frontend editors render, as genos-api writes them
+// (MIP-708). Without the chip specs in the schema the first one threw
+// "node type mention not found in schema" and the whole push 500'd.
+const CHIPS = [
+    { type: "mention", props: { userId: "c54505c5-d24a-4f1a-bf23-ddd135645b88", userName: "Ken" } },
+    { type: "mentionGroup", props: { groupId: "4", groupName: "design", memberCount: "3" } },
+    { type: "hashTask", props: { projectId: "5", taskId: "1577", displayId: "MIP-708", title: "Chips" } },
+    { type: "hashProject", props: { projectId: "5", projectName: "Genos-Alpha" } },
+    {
+        type: "hashNote",
+        props: { noteKind: "task", noteId: "9", title: "Plan", projectId: "5", taskId: "1577", chatType: "", chatId: "", threadId: "0" },
+    },
+    { type: "hashChat", props: { chatId: "11111111-2222-3333-4444-555555555555", chatName: "eng" } },
+    { type: "customEmoji", props: { name: "party", url: "https://example.com/p.png" } },
+];
+
+// The chip nodes in the persisted fragment, read off the raw Yjs XML: the
+// test's own `editor` has the default schema, which can't decode them.
+const chipNodes = (doc) => {
+    const out = [];
+    const walk = (node) => {
+        if (node instanceof Y.XmlElement) {
+            if (CHIPS.some((c) => c.type === node.nodeName)) out.push({ type: node.nodeName, props: node.getAttributes() });
+            node.toArray().forEach(walk);
+        }
+    };
+    doc.getXmlFragment(FRAGMENT).toArray().forEach(walk);
+    return out;
+};
+
+test("@ mentions and # references are written with every prop (MIP-708)", async () => {
+    seedStaleDoc("task-body:21");
+    const content = CHIPS.flatMap((chip) => [chip, { type: "text", text: " ", styles: {} }]);
+    const res = await post({ documentName: "task-body:21", blocks: [{ type: "paragraph", content }] });
+    assert.equal(res.status, 200);
+    assert.deepEqual(chipNodes(persisted("task-body:21")), CHIPS);
+});
+
 test("an empty body becomes one empty paragraph", async () => {
     seedStaleDoc("task-body:17");
     const res = await post({ documentName: "task-body:17", blocks: [] });
