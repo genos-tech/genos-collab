@@ -7,10 +7,10 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 22, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~195 lines, no framework beyond Hocuspocus), plus [`bodyReplace.js`](bodyReplace.js) for server-side body writes
+- **Entry point:** [`server.js`](server.js) (~140 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
-- **AuthZ:** per-document check delegated to Django (fail-closed, default-deny)
+- **AuthZ:** per-document check delegated to Django (fail-closed, default-deny); viewers are read-only, and every open connection is re-checked periodically
 
 ## How it works
 
@@ -35,12 +35,42 @@ and reconnects.
    Django owns the document-name grammar, so a new collaborative surface is
    a change in one repo. This server no longer parses prefixes.
 
-2. **Load / store state.** The
+2. **Read-only viewers** ([`access.js`](access.js)). Django's 200 says what
+   the user may do: `{"role_id": 1|2|3}` for a note (owner, editor, viewer),
+   `{"role_id": null}` for a surface with no note role (`task-body:`, whose
+   project ACL already granted write). Anything but owner, editor or `null` —
+   including a body that doesn't parse — opens the connection **read-only**,
+   and Hocuspocus refuses every document update on it. Before MIP-714 a
+   viewer was refused only by their own browser; talking to this server
+   directly, they could edit.
+
+   **Viewers can still comment**, on purpose (the note editors keep the
+   comment button in view mode). A BlockNote comment writes to the same
+   Y.Doc as the body — its thread into the `threads` map, its anchor as a
+   `comment` mark on the text — so [`viewerComments.js`](viewerComments.js)
+   applies a viewer's update itself when, applied to a throwaway copy, it
+   leaves the document reading exactly as before apart from comment threads
+   and comment marks. Any other change in the same update, or an update that
+   can't be judged in full (structs waiting on missing dependencies), is
+   refused whole.
+
+3. **Re-check open connections** ([`access.js`](access.js)). Opening a
+   document used to be the only check, so somebody removed from a project
+   or a note's share list kept access until they closed the tab. Every
+   `ACCESS_RECHECK_MS` (default 60 s) each open connection is asked about
+   again (one Django call per document and token, at most 8 in flight):
+   - **refused** → closed with `4403 Forbidden`, or `4401 Unauthorized` for
+     an expired token (the provider then stops retrying with it);
+   - **role changed** → `readOnly` follows it in place, no reconnect;
+   - **no answer** (Django down, 5xx) → left alone. The connection was let in
+     by a real check, and a Django blip must not drop every open editor.
+
+4. **Load / store state.** The
    [`@hocuspocus/extension-database`](https://tiptap.dev/docs/hocuspocus/server/extensions#database)
    extension loads the existing Yjs state from `yjs_documents` on open and
    upserts the merged state back on change (keyed by `document_name`).
 
-3. **Server-side body writes.** genos-api's `update_task` (agent / MCP) saves
+5. **Server-side body writes.** genos-api's `update_task` (agent / MCP) saves
    `TaskMaster.content` (and `update_note` a note's `body`), then calls
    `POST /internal/documents/replace-blocks` with `{documentName, blocks}`
    ([`bodyReplace.js`](bodyReplace.js)). The blocks are applied *into* the
@@ -90,6 +120,7 @@ prefix; forgetting to costs availability, not confidentiality.
 | `PG_DATABASE`    | `chat_app`         | Database name.                                                        |
 | `PG_USER`        | `postgres`         | Database user.                                                        |
 | `PG_PASSWORD`    | _required_         | Database password. The server exits without it.                       |
+| `ACCESS_RECHECK_MS` | `60000`         | How often open connections are re-checked with Django. Bounds how long a revoked user keeps a document. |
 
 > **⚠️ `DJANGO_BASE_URL` on Railway / any non-compose deploy.**
 > The default `http://python:8890/api/v2` only resolves on the docker-compose
@@ -159,5 +190,8 @@ variables (or point them at a Railway Postgres) as service variables.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs a minimal smoke gate
 on push / PR: `npm ci`, `node --check server.js`, `npm test` (Node's built-in
 runner; [`bodyReplace.test.js`](bodyReplace.test.js) drives a real Hocuspocus
-over HTTP with an in-memory store), and a Docker build that imports each
-module from the image, since the `Dockerfile` copies source files by name.
+over HTTP with an in-memory store, and [`access.test.js`](access.test.js) runs
+the real access hooks against a stub Django, with the real
+`@hocuspocus/provider` as the client — a dev dependency, never in the image),
+and a Docker build that imports each module from the image, since the
+`Dockerfile` copies source files by name.

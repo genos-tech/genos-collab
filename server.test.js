@@ -31,3 +31,13 @@ test("refuses to start without JWT_SECRET", () => {
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /JWT_SECRET is unset/);
 });
+
+// A typo here must not become a re-check every millisecond (MIP-714):
+// parseInt("1m") is 1, and setInterval(fn, NaN) runs every millisecond too.
+test("refuses to start with an ACCESS_RECHECK_MS that isn't a positive number", () => {
+    for (const value of ["1m", "60s", "abc", "0", "-5", "1.5"]) {
+        const r = boot({ JWT_SECRET: "x", PG_PASSWORD: "x", ACCESS_RECHECK_MS: value });
+        assert.equal(r.status, 1, value);
+        assert.match(r.stdout + r.stderr, /ACCESS_RECHECK_MS must be a positive number/, value);
+    }
+});

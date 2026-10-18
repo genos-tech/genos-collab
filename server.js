@@ -1,9 +1,9 @@
 import { Hocuspocus } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
 import pg from "pg";
-import jwt from "jsonwebtoken";
 import { logger } from "./logger.js";
 import { REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
+import { accessHooks } from "./access.js";
 
 const { Pool } = pg;
 
@@ -29,7 +29,7 @@ if (!JWT_SECRET) {
 // Django is reached by the `python` service name inside the docker-compose
 // network, which only resolves there. Every non-compose deploy (Railway,
 // etc.) MUST set DJANGO_BASE_URL (e.g. https://<backend-django-host>/api/v2);
-// otherwise the role-check fetch in onLoadDocument fails with
+// otherwise the role-check fetch in onAuthenticate fails with
 // `ENOTFOUND python` and, since that check is fail-closed, every note
 // document load is rejected.
 const DJANGO_BASE_URL = process.env.DJANGO_BASE_URL || "http://python:8890/api/v2";
@@ -63,88 +63,28 @@ async function ensureTable() {
     logger.info("yjs_documents table ready");
 }
 
-// Ask Django whether `userId` may open `documentName`. Throws on deny —
-// every call site is a hook where throwing is the refusal.
-//
-// Django owns the document-name grammar (`views/note/collab_access_views.py`).
-// This file used to parse the `my-note:` / `task-note:` / `chat-note:`
-// prefixes itself and map them to Django's numeric note-type constants by
-// hand — a duplicated grammar across two repos, whose default for an
-// unrecognised prefix was ALLOW. `task-body:` fell into that default, so
-// any valid token could read and write any task's body.
-async function assertMayOpen(documentName, context) {
-    const token = context && context.token;
-    if (!token) {
-        logger.warn("denied: no token in context");
-        throw new Error("Authentication required");
-    }
-
-    let res;
-    try {
-        res = await fetch(`${DJANGO_BASE_URL}/collab/access/check/`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ document_name: documentName }),
-        });
-    } catch (err) {
-        // Fail-closed on transport errors. A Django outage must not become
-        // a free-for-all read of every document.
-        logger.error("access check fetch failed:", err);
-        throw new Error("Permission check failed");
-    }
-
-    if (res.status === 200) return;
-    if (res.status === 400 || res.status === 403 || res.status === 404) {
-        logger.warn(
-            `denied user=${context.userId} doc=${documentName} status=${res.status}`,
-        );
-        throw new Error("Access denied");
-    }
-    logger.error(
-        `access check returned unexpected status=${res.status} for doc=${documentName}`,
-    );
-    throw new Error("Permission check failed");
+// How often every open connection is re-checked against Django (access.js).
+// It bounds how long a revoked user keeps a document: removed from the
+// project or the note's share list, they are cut off within this window.
+// Number(), not parseInt: parseInt("1m") is 1, a re-check every millisecond.
+const ACCESS_RECHECK_MS = Number(process.env.ACCESS_RECHECK_MS || "60000");
+if (!(Number.isInteger(ACCESS_RECHECK_MS) && ACCESS_RECHECK_MS > 0)) {
+    logger.error("FATAL: ACCESS_RECHECK_MS must be a positive number of milliseconds.");
+    process.exit(1);
 }
 
 const server = new Hocuspocus({
     port: PORT,
     address: "0.0.0.0",
 
-    // Runs PER DOCUMENT, not per socket: Hocuspocus keys its hook payloads
-    // by `documentName` and re-runs this for each one a connection opens
-    // (`ClientConnection.ts` — the Authentication message carries the
-    // document name, and `setUpNewConnection` is deferred until this
-    // resolves).
-    //
-    // That is exactly why the authorization check belongs HERE and not in
-    // `onLoadDocument`. `onLoadDocument` only fires on a COLD load:
-    // `Hocuspocus.createDocument` returns an already-cached document
-    // before `loadDocument` — where the hook lives — is ever reached. So
-    // the Django role check was skipped for any note somebody already had
-    // open, which is precisely the interesting case for a shared note. A
-    // second user could join a colleague's open document with no check at
-    // all, read and write.
-    async onAuthenticate({ token, documentName }) {
-        if (!token) {
-            throw new Error("Authentication required");
-        }
-
-        let decoded;
-        try {
-            decoded = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
-        } catch {
-            throw new Error("Invalid or expired token");
-        }
-
-        // A valid signature only says WHO you are. Django says what you
-        // may open.
-        const context = { userId: decoded.user_id, token };
-        await assertMayOpen(documentName, context);
-        return context;
-    },
+    // Who may open which document, read-only or not, and the re-check that
+    // keeps an open connection to what Django currently allows (access.js).
+    ...accessHooks({
+        secret: JWT_SECRET,
+        djangoBaseUrl: DJANGO_BASE_URL,
+        recheckMs: ACCESS_RECHECK_MS,
+        logger,
+    }).hooks,
 
     // genos-api's server-side body write (MIP-694, see bodyReplace.js).
     // Hocuspocus answers every plain HTTP request with "200 OK" unless a
