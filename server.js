@@ -34,12 +34,22 @@ if (!JWT_SECRET) {
 // document load is rejected.
 const DJANGO_BASE_URL = process.env.DJANGO_BASE_URL || "http://python:8890/api/v2";
 
+// Required for the same reason as JWT_SECRET (MIP-719): it used to fall
+// back to "postgres", so a deploy that lost the variable would try the
+// superuser's default password against the real database. The compose
+// stack sets it.
+const PG_PASSWORD = process.env.PG_PASSWORD;
+if (!PG_PASSWORD) {
+    logger.error("FATAL: PG_PASSWORD is unset. Set it to the Postgres password.");
+    process.exit(1);
+}
+
 const pool = new Pool({
     host: process.env.PG_HOST || "pg",
     port: parseInt(process.env.PG_PORT || "5432", 10),
     database: process.env.PG_DATABASE || "chat_app",
     user: process.env.PG_USER || "postgres",
-    password: process.env.PG_PASSWORD || "postgres",
+    password: PG_PASSWORD,
 });
 
 async function ensureTable() {
