@@ -24,11 +24,14 @@
 //   Database extension (or reuses the in-memory one), and `transact` runs
 //   the store hook immediately, so a 200 means the new body is persisted.
 //
-// Same fallback as the frontend's `applyNoteBodyToYjs`: the default schema
-// is enough. Bodies from the API come from genos-api's `markdown_to_blocks`
-// (paragraph / heading / lists / quote / codeBlock / divider / table, text
-// and link inline content), and diff-deleting old nodes of the frontend's
-// custom types (alert, mentions) is a pure Yjs op needing no schema.
+// The schema is the default blocks plus the frontend's inline chips. Bodies
+// from the API come from genos-api's `markdown_to_blocks` (paragraph /
+// heading / lists / quote / codeBlock / divider / table), and since MIP-708
+// their inline content carries `@` mentions and `#` references as well as
+// text and links. Converting a block with an inline type the schema lacks
+// throws ("node type mention not found in schema"), so every chip the editor
+// can render is declared here. Custom BLOCKS (alert) still aren't: the API
+// never writes one, and diff-deleting an old one is a pure Yjs op.
 //
 // Auth: an HS256 JWT signed with the shared JWT_SECRET (genos-api's
 // JWT_SECRET_KEY) and audience `INTERNAL_AUDIENCE`. User access tokens
@@ -36,7 +39,14 @@
 // this token as a client token (no `token_type`), so neither can stand in
 // for the other.
 
-import { BlockNoteEditor, BlockNoteSchema, defaultBlockSpecs, createCodeBlockSpec } from "@blocknote/core";
+import {
+    BlockNoteEditor,
+    BlockNoteSchema,
+    createCodeBlockSpec,
+    createInlineContentSpec,
+    defaultBlockSpecs,
+    defaultInlineContentSpecs,
+} from "@blocknote/core";
 import { blocksToYXmlFragment } from "@blocknote/core/yjs";
 import jwt from "jsonwebtoken";
 
@@ -53,6 +63,46 @@ const FRAGMENT_NAME = "document-store";
 const ALLOWED_DOCUMENT = /^(task-body|my-note|task-note):[1-9][0-9]*$/;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
+// The frontend's inline chips, by type and prop defaults (genos-frontend
+// `Mention.tsx`, `CustomEmoji.tsx`, `HashMention.tsx`). Every prop is a
+// string, and only the prop NAMES matter for conversion: a prop missing
+// from the schema is dropped from the doc, so a new prop on a frontend chip
+// has to be added here too. The render is never called (nothing mounts the
+// holder), but BlockNote requires one.
+const INLINE_CHIPS = {
+    mention: { userName: "N/A", userId: "N/A" },
+    mentionGroup: { groupName: "", groupId: "0", memberCount: "0" },
+    customEmoji: { name: "", url: "" },
+    hashTask: { projectId: "", taskId: "", displayId: "", title: "" },
+    hashNote: {
+        noteKind: "my",
+        noteId: "",
+        title: "",
+        projectId: "",
+        taskId: "",
+        chatType: "",
+        chatId: "",
+        threadId: "0",
+    },
+    hashChat: { chatId: "", chatName: "" },
+    hashProject: { projectId: "", projectName: "" },
+};
+
+const inlineChipSpecs = () =>
+    Object.fromEntries(
+        Object.entries(INLINE_CHIPS).map(([type, defaults]) => [
+            type,
+            createInlineContentSpec(
+                {
+                    type,
+                    propSchema: Object.fromEntries(Object.entries(defaults).map(([k, v]) => [k, { default: v }])),
+                    content: "none",
+                },
+                { render: () => ({ dom: document.createElement("span") }) }
+            ),
+        ])
+    );
+
 // Schema holder only — never mounted. Mirrors the task editor's schema
 // minus its custom blocks (see the header); codeBlock gets the same spec
 // so a fenced block's `language` prop round-trips.
@@ -64,6 +114,7 @@ const getSchemaHolder = () => {
         schemaHolder = BlockNoteEditor.create({
             schema: BlockNoteSchema.create({
                 blockSpecs: { ...blockSpecs, codeBlock: createCodeBlockSpec({}) },
+                inlineContentSpecs: { ...defaultInlineContentSpecs, ...inlineChipSpecs() },
             }),
         });
     }
