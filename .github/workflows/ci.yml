@@ -81,7 +81,7 @@ jobs:
       - name: Image ships every module server.js imports
         run: |
           docker build -t collab-ci .
-          docker run --rm --entrypoint node collab-ci -e "import('./bodyReplace.js').then(() => import('./logger.js'))"
+          docker run --rm --entrypoint node collab-ci -e "Promise.all(['./bodyReplace.js', './logger.js', './access.js', './viewerComments.js'].map((m) => import(m)))"
 
   # Build + deploy to GCP Cloud Run on merge to main, gated on the collab
   # smoke job. GCP had no CD for this service before this — a merge only

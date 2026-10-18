@@ -11,10 +11,15 @@
   },
   "dependencies": {
     "@blocknote/core": "0.49.0",
+    "@hocuspocus/common": "^2.15.3",
     "@hocuspocus/extension-database": "^2.15.0",
     "@hocuspocus/server": "^2.15.0",
     "jsonwebtoken": "^9.0.2",
+    "lib0": "^0.2.117",
     "pg": "^8.13.0",
     "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@hocuspocus/provider": "2.15.3"
   }
 }
