@@ -83,13 +83,13 @@ prefix; forgetting to costs availability, not confidentiality.
 | Variable         | Default            | Notes                                                                 |
 | ---------------- | ------------------ | --------------------------------------------------------------------- |
 | `PORT`           | `8891`             | Listen port. Railway injects this. `COLLAB_PORT` is an alias.         |
-| `JWT_SECRET`     | `your_secret_key`  | **Must match the Django backend's JWT secret.** Set a real value.     |
+| `JWT_SECRET`     | _required_         | **Must match the Django backend's JWT secret.** The server exits without it. |
 | `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |
 | `PG_PORT`        | `5432`             | Postgres port.                                                        |
 | `PG_DATABASE`    | `chat_app`         | Database name.                                                        |
 | `PG_USER`        | `postgres`         | Database user.                                                        |
-| `PG_PASSWORD`    | `postgres`         | Database password.                                                    |
+| `PG_PASSWORD`    | _required_         | Database password. The server exits without it.                       |
 
 > **⚠️ `DJANGO_BASE_URL` on Railway / any non-compose deploy.**
 > The default `http://python:8890/api/v2` only resolves on the docker-compose
