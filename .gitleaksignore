@@ -1,0 +1,18 @@
+# Reviewed gitleaks findings (MIP-720). One fingerprint per line, with the
+# reason it's safe on the line above: gitleaks doesn't strip a trailing
+# comment, so `fp  # why` would stop matching. Only add a fingerprint after
+# checking the value is a test fixture or was revoked.
+
+# Made-up secrets in the log-redaction cases (MIP-622), shared by
+# genos-api, genos-sockets and genos-collab: inputs the formatter must
+# mask, so they look like the real thing. None was ever issued.
+00ba568d93df362975aaec9c60abb5d6452c662c:log_redaction_cases.json:generic-api-key:49
+00ba568d93df362975aaec9c60abb5d6452c662c:log_redaction_cases.json:generic-api-key:53
+00ba568d93df362975aaec9c60abb5d6452c662c:log_redaction_cases.json:jwt:37
+00ba568d93df362975aaec9c60abb5d6452c662c:log_redaction_cases.json:stripe-access-token:73
+# Not a secret: an api_key row id in a security-event line, the case
+# that pins ids passing through unredacted (MIP-622).
+00ba568d93df362975aaec9c60abb5d6452c662c:log_redaction_cases.json:generic-api-key:111
+# The redaction tests' made-up JWT; its 12-character signature is filler,
+# not an HS256 MAC (MIP-622).
+00ba568d93df362975aaec9c60abb5d6452c662c:logRedaction.test.js:jwt:21
