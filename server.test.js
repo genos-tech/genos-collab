@@ -9,6 +9,8 @@ import { once } from "node:events";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import jwt from "jsonwebtoken";
+import { INTERNAL_AUDIENCE, REPLACE_BLOCKS_PATH } from "./bodyReplace.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -121,4 +123,105 @@ test("PG_SSLMODE=disable to loopback starts in plaintext", async () => {
     const packet = await firstPgPacket({ PG_SSLMODE: "disable" });
     assert.notDeepEqual(packet, SSL_REQUEST);
     assert.equal(packet.readUInt32BE(4), 196608, "a protocol 3.0 StartupMessage");
+});
+
+// Which secret the running server checks the api's body push against
+// (MIP-621). server.js only listens once ensureTable() has run, so this fake
+// Postgres answers just that: AuthenticationOk + ReadyForQuery to the
+// startup packet, then CommandComplete + ReadyForQuery to each query.
+const pgMessage = (type, body) => {
+    const head = Buffer.alloc(5);
+    head.write(type, 0);
+    head.writeUInt32BE(4 + body.length, 1);
+    return Buffer.concat([head, body]);
+};
+const READY = pgMessage("Z", Buffer.from("I"));
+
+function fakePostgres() {
+    return net.createServer((socket) => {
+        let buf = Buffer.alloc(0);
+        let started = false;
+        socket.on("error", () => {});
+        socket.on("data", (chunk) => {
+            buf = Buffer.concat([buf, chunk]);
+            for (;;) {
+                // The startup packet has no type byte; every later one does.
+                const offset = started ? 1 : 0;
+                if (buf.length < offset + 4) return;
+                const end = offset + buf.readUInt32BE(offset);
+                if (buf.length < end) return;
+                const type = started ? String.fromCharCode(buf[0]) : null;
+                buf = buf.subarray(end);
+                if (!started) {
+                    started = true;
+                    socket.write(Buffer.concat([pgMessage("R", Buffer.alloc(4)), READY]));
+                } else if (type === "Q") {
+                    socket.write(Buffer.concat([pgMessage("C", Buffer.from("CREATE TABLE\0")), READY]));
+                }
+            }
+        });
+    });
+}
+
+async function freePort() {
+    const probe = net.createServer().listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    const { port } = probe.address();
+    probe.close();
+    await once(probe, "close");
+    return port;
+}
+
+// Boot server.js against the fake Postgres, then POST a push signed with
+// `signingKey`. documentName is invalid on purpose, so a token that passes
+// is answered 400 before any document is touched, and one that doesn't, 401.
+async function pushStatus(env, signingKey) {
+    const pg = fakePostgres().listen(0, "127.0.0.1");
+    await once(pg, "listening");
+    const port = await freePort();
+    const child = spawn(process.execPath, [path.join(__dirname, "server.js")], {
+        env: {
+            PATH: process.env.PATH,
+            JWT_SECRET: "user-token-key",
+            PG_PASSWORD: "x",
+            PG_HOST: "127.0.0.1",
+            PG_PORT: String(pg.address().port),
+            PG_SSLMODE: "disable",
+            PORT: String(port),
+            ...env,
+        },
+        stdio: "ignore",
+    });
+    try {
+        const base = `http://127.0.0.1:${port}`;
+        const deadline = Date.now() + 10_000;
+        for (;;) {
+            const up = await fetch(`${base}/`).then((r) => r.ok, () => false);
+            if (up) break;
+            assert.ok(child.exitCode === null, "server.js exited before listening");
+            assert.ok(Date.now() < deadline, "server.js never started listening");
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const token = jwt.sign({ aud: INTERNAL_AUDIENCE }, signingKey, { expiresIn: 60 });
+        const response = await fetch(`${base}${REPLACE_BLOCKS_PATH}`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ documentName: "not-a-document", blocks: [] }),
+        });
+        return response.status;
+    } finally {
+        child.kill();
+        if (child.exitCode === null) await once(child, "exit");
+        pg.close();
+    }
+}
+
+test("the body push is checked against COLLAB_INTERNAL_SECRET, not JWT_SECRET", async () => {
+    const env = { COLLAB_INTERNAL_SECRET: "push-key" };
+    assert.equal(await pushStatus(env, "push-key"), 400, "signed with the push secret");
+    assert.equal(await pushStatus(env, "user-token-key"), 401, "signed with the user-token key");
+});
+
+test("the body push answers 503 with no COLLAB_INTERNAL_SECRET", async () => {
+    assert.equal(await pushStatus({}, "user-token-key"), 503);
 });
