@@ -198,7 +198,8 @@ const server = new Hocuspocus({
 });
 
 async function start() {
-    logger.info(`Django base URL for role checks: ${DJANGO_BASE_URL}`);
+    // The origin only: a URL with userinfo would put a password in the log.
+    logger.info(`Django base URL for role checks: ${new URL(DJANGO_BASE_URL).origin}`);
     logger.info(`Postgres ${PG_HOST} TLS: ${ssl ? (ssl.rejectUnauthorized ? "verified" : "required, unverified") : "off"}`);
     await ensureTable();
     await server.listen();
