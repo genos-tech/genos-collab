@@ -1,12 +1,11 @@
 FROM node:22-slim
-
 WORKDIR /app
-
-COPY package.json ./
-RUN npm install --production
-
+# `npm ci` installs exactly what package-lock.json says (MIP-727). The
+# `npm install` this replaces re-resolved every range on each build, so
+# the image could ship versions no one had tested. Same command Railway
+# runs (railway.toml).
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 COPY server.js logger.js bodyReplace.js access.js viewerComments.js ./
-
 EXPOSE 8891
-
 CMD ["node", "server.js"]
