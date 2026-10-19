@@ -15,6 +15,8 @@
 // all three land in one dashboard identically (level/message/logger/timestamp
 // + Railway service/deployment/replica when present).
 
+import { redact } from "./logRedaction.js";
+
 const LOG_FORMAT = (process.env.LOG_FORMAT || "text").toLowerCase();
 
 // Railway injects these at runtime; include them when present so a line is
@@ -48,7 +50,9 @@ function partToString(part) {
 }
 
 function emit(level, parts) {
-    const message = parts.map(partToString).join(" ");
+    // Redacted before encoding, so the patterns see the text rather than its
+    // JSON escapes (MIP-622; logRedaction.js).
+    const message = redact(parts.map(partToString).join(" "));
     if (LOG_FORMAT === "json") {
         const payload = {
             level,
