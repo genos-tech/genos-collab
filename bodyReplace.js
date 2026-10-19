@@ -33,11 +33,13 @@
 // can render is declared here. Custom BLOCKS (alert) still aren't: the API
 // never writes one, and diff-deleting an old one is a pure Yjs op.
 //
-// Auth: an HS256 JWT signed with the shared JWT_SECRET (genos-api's
-// JWT_SECRET_KEY) and audience `INTERNAL_AUDIENCE`. User access tokens
-// carry no `aud`, so jsonwebtoken rejects them here; and Django rejects
-// this token as a client token (no `token_type`), so neither can stand in
-// for the other.
+// Auth: an HS256 JWT signed with COLLAB_INTERNAL_SECRET (the same value as
+// genos-api's) and audience `INTERNAL_AUDIENCE`. That secret signs nothing
+// else (MIP-621): it used to be the user-token key, so this server's copy
+// of that key was also what let the api in. User access tokens carry no
+// `aud`, so jsonwebtoken rejects them here; and Django rejects this token as
+// a client token (no `token_type`), so neither can stand in for the other.
+// No secret configured means the endpoint is off (503).
 
 import {
     BlockNoteEditor,
@@ -176,6 +178,7 @@ const readJson = (request) =>
  * server (anything with `openDirectConnection`). */
 export async function handleReplaceBlocks({ request, instance, secret, logger }) {
     try {
+        if (!secret) throw new HttpError(503, "internal endpoint disabled");
         if (request.method !== "POST") throw new HttpError(405, "POST only");
         verifyInternalToken(request.headers.authorization, secret);
         const payload = await readJson(request);

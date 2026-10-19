@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import { Hocuspocus } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
 import pg from "pg";
 import { logger } from "./logger.js";
 import { REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
 import { accessHooks } from "./access.js";
+import { isPrivateHost, pgSslConfig } from "./transport.js";
 
 const { Pool } = pg;
 
@@ -33,6 +35,48 @@ if (!JWT_SECRET) {
 // `ENOTFOUND python` and, since that check is fail-closed, every note
 // document load is rejected.
 const DJANGO_BASE_URL = process.env.DJANGO_BASE_URL || "http://python:8890/api/v2";
+// The access check forwards the user's own JWT (access.js), so plain http
+// is allowed only to a private host: a compose service name, or Railway's
+// `*.railway.internal` (MIP-621). Over the internet it has to be https.
+{
+    let url;
+    try {
+        url = new URL(DJANGO_BASE_URL);
+    } catch {
+        url = null;
+    }
+    if (!url || !["http:", "https:"].includes(url.protocol)) {
+        logger.error("FATAL: DJANGO_BASE_URL must be an http(s) URL.");
+        process.exit(1);
+    }
+    if (url.protocol === "http:" && !isPrivateHost(url.hostname)) {
+        logger.error(
+            `FATAL: DJANGO_BASE_URL is plaintext http:// to ${url.hostname}, which is ` +
+                "not on a private network, and the access check sends user tokens " +
+                "over it. Use https:// or the private domain."
+        );
+        process.exit(1);
+    }
+}
+
+// Signs genos-api's body push to REPLACE_BLOCKS_PATH, and nothing else
+// (MIP-621). It used to be JWT_SECRET, so this server's copy of the
+// user-token key was also what let the api in. Same value as genos-api's
+// COLLAB_INTERNAL_SECRET. Unset turns the endpoint off (503) rather than
+// stopping the editor: the push is best-effort on the api side.
+const COLLAB_INTERNAL_SECRET = process.env.COLLAB_INTERNAL_SECRET || "";
+if (COLLAB_INTERNAL_SECRET && COLLAB_INTERNAL_SECRET === JWT_SECRET) {
+    logger.error(
+        "FATAL: COLLAB_INTERNAL_SECRET equals JWT_SECRET. Give the api's body push its own secret."
+    );
+    process.exit(1);
+}
+if (!COLLAB_INTERNAL_SECRET) {
+    logger.warn(
+        `COLLAB_INTERNAL_SECRET is unset, so ${REPLACE_BLOCKS_PATH} answers 503 ` +
+            "and API body writes won't reach open editors."
+    );
+}
 
 // Required for the same reason as JWT_SECRET (MIP-719): it used to fall
 // back to "postgres", so a deploy that lost the variable would try the
@@ -44,12 +88,33 @@ if (!PG_PASSWORD) {
     process.exit(1);
 }
 
+const PG_HOST = process.env.PG_HOST || "pg";
+
+// TLS to Postgres (MIP-621), libpq-style. `require` (the default) encrypts
+// without checking the certificate; `verify-full` checks it against
+// PG_SSLROOTCERT (or the system CAs); `disable` is plaintext and only
+// allowed to a loopback or compose-style host. See transport.js.
+let ssl;
+try {
+    ssl = pgSslConfig({
+        sslmode: process.env.PG_SSLMODE,
+        host: PG_HOST,
+        rootCert: process.env.PG_SSLROOTCERT
+            ? readFileSync(process.env.PG_SSLROOTCERT, "utf8")
+            : undefined,
+    });
+} catch (err) {
+    logger.error(`FATAL: ${err.message}`);
+    process.exit(1);
+}
+
 const pool = new Pool({
-    host: process.env.PG_HOST || "pg",
+    host: PG_HOST,
     port: parseInt(process.env.PG_PORT || "5432", 10),
     database: process.env.PG_DATABASE || "chat_app",
     user: process.env.PG_USER || "postgres",
     password: PG_PASSWORD,
+    ssl,
 });
 
 async function ensureTable() {
@@ -75,7 +140,9 @@ if (!(Number.isInteger(ACCESS_RECHECK_MS) && ACCESS_RECHECK_MS > 0)) {
 
 const server = new Hocuspocus({
     port: PORT,
-    address: "0.0.0.0",
+    // IPv6 and IPv4 both. Railway's private network is IPv6-only on legacy
+    // environments, and genos-api reaches this server there (MIP-621).
+    address: "::",
 
     // Who may open which document, read-only or not, and the re-check that
     // keeps an open connection to what Django currently allows (access.js).
@@ -96,7 +163,7 @@ const server = new Hocuspocus({
         const { status, body } = await handleReplaceBlocks({
             request,
             instance,
-            secret: JWT_SECRET,
+            secret: COLLAB_INTERNAL_SECRET,
             logger,
         });
         response.writeHead(status, { "Content-Type": "application/json" });
@@ -132,6 +199,7 @@ const server = new Hocuspocus({
 
 async function start() {
     logger.info(`Django base URL for role checks: ${DJANGO_BASE_URL}`);
+    logger.info(`Postgres ${PG_HOST} TLS: ${ssl ? (ssl.rejectUnauthorized ? "verified" : "required, unverified") : "off"}`);
     await ensureTable();
     await server.listen();
     logger.info(`Hocuspocus server running on port ${PORT}`);

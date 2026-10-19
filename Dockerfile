@@ -6,6 +6,6 @@ WORKDIR /app
 # runs (railway.toml).
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
-COPY server.js logger.js bodyReplace.js access.js viewerComments.js ./
+COPY server.js logger.js bodyReplace.js access.js viewerComments.js transport.js ./
 EXPOSE 8891
 CMD ["node", "server.js"]

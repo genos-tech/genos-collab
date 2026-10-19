@@ -14,7 +14,7 @@ import jwt from "jsonwebtoken";
 import * as Y from "yjs";
 import { INTERNAL_AUDIENCE, REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
 
-const SECRET = "test-shared-secret";
+const SECRET = "test-collab-internal-secret";
 const FRAGMENT = "document-store";
 const DOC = "task-body:16";
 const quiet = { info() {}, warn() {}, error() {} };
@@ -176,6 +176,16 @@ test("refuses a missing token and a token signed with another secret", async () 
     assert.equal((await post({ documentName: DOC, blocks: RICH }, null)).status, 401);
     const forged = jwt.sign({ aud: INTERNAL_AUDIENCE }, "not-the-secret");
     assert.equal((await post({ documentName: DOC, blocks: RICH }, forged)).status, 401);
+});
+
+test("no secret configured turns the endpoint off, whatever the token says", async () => {
+    // MIP-621: an unset COLLAB_INTERNAL_SECRET must not become a secret of
+    // "" that a token signed with "" would pass.
+    for (const secret of ["", undefined]) {
+        const request = { method: "POST", headers: { authorization: `Bearer ${jwt.sign({ aud: INTERNAL_AUDIENCE }, "x")}` } };
+        const { status } = await handleReplaceBlocks({ request, instance: null, secret, logger: quiet });
+        assert.equal(status, 503, String(secret));
+    }
 });
 
 test("personal and task note docs are written like task bodies (MIP-697)", async () => {
