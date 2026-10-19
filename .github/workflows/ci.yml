@@ -18,6 +18,11 @@ on:
     branches: [main]
   pull_request:
 
+# Least privilege (MIP-727): every job reads the repo and nothing more,
+# unless it says otherwise below.
+permissions:
+  contents: read
+
 concurrency:
   group: collab-${{ github.ref }}
   cancel-in-progress: true
@@ -32,6 +37,11 @@ jobs:
   changes:
     name: detect relevant changes
     runs-on: ubuntu-latest
+    # Listing the PR's files needs this. Without it the call fails and the
+    # job fails open, so CI would still run, just on docs-only PRs too.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
@@ -61,8 +71,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           # Matches the Dockerfile (node:22-slim).
           node-version: 22
@@ -82,6 +92,21 @@ jobs:
         run: |
           docker build -t collab-ci .
           docker run --rm --entrypoint node collab-ci -e "Promise.all(['./bodyReplace.js', './logger.js', './access.js', './viewerComments.js'].map((m) => import(m)))"
+
+  # Known-vulnerable dependencies (MIP-727), production deps only (what
+  # `npm ci --omit=dev` ships). Report-only until it has been green for a
+  # while; it reads package-lock.json and installs nothing.
+  npm-audit:
+    name: npm audit (report-only)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm audit --omit=dev
 
   # Build + deploy to GCP Cloud Run on merge to main, gated on the collab
   # smoke job. GCP had no CD for this service before this — a merge only
@@ -107,13 +132,13 @@ jobs:
       GCP_REGION: asia-northeast1
       AR: asia-northeast1-docker.pkg.dev/amplified-album-496413-t2/genos
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Authenticate to Google Cloud (keyless WIF)
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
           workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
           service_account: ${{ secrets.GCP_DEPLOY_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
       - name: Build + push collab image (amd64 — Cloud Run requires it)
         run: |
           gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
