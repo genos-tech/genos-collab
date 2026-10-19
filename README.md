@@ -7,7 +7,7 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 22, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~140 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes
+- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, and [`transport.js`](transport.js) for which connections may be plaintext
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
 - **AuthZ:** per-document check delegated to Django (fail-closed, default-deny); viewers are read-only, and every open connection is re-checked periodically
@@ -114,12 +114,15 @@ prefix; forgetting to costs availability, not confidentiality.
 | ---------------- | ------------------ | --------------------------------------------------------------------- |
 | `PORT`           | `8891`             | Listen port. Railway injects this. `COLLAB_PORT` is an alias.         |
 | `JWT_SECRET`     | _required_         | **Must match the Django backend's JWT secret.** The server exits without it. |
-| `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** |
+| `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** Plain `http://` only to a private host (`*.railway.internal`, a private IP, a compose service name): the check forwards each user's JWT. |
+| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |
 | `PG_PORT`        | `5432`             | Postgres port.                                                        |
 | `PG_DATABASE`    | `chat_app`         | Database name.                                                        |
 | `PG_USER`        | `postgres`         | Database user.                                                        |
 | `PG_PASSWORD`    | _required_         | Database password. The server exits without it.                       |
+| `PG_SSLMODE`     | `require`          | Postgres TLS, as libpq names it: `require` (encrypted, certificate unchecked), `verify-ca`, `verify-full`, or `disable`. `disable` is allowed only to loopback or a compose service name; `prefer` / `allow` are refused because they fall back to plaintext. |
+| `PG_SSLROOTCERT` | _system CAs_       | Path to a PEM CA bundle for `verify-ca` / `verify-full`.              |
 | `ACCESS_RECHECK_MS` | `60000`         | How often open connections are re-checked with Django. Bounds how long a revoked user keeps a document. |
 
 > **⚠️ `DJANGO_BASE_URL` on Railway / any non-compose deploy.**
@@ -153,13 +156,15 @@ npm install
 export JWT_SECRET=... # must match the Django backend
 export DJANGO_BASE_URL=http://localhost:8890/api/v2
 export PG_HOST=localhost PG_DATABASE=chat_app PG_USER=postgres PG_PASSWORD=postgres
+export PG_SSLMODE=disable     # a local Postgres without TLS
 
 npm run dev    # node --watch server.js (reloads on change)
 # or
 npm start      # node server.js
 ```
 
-The server listens on `PORT` (default `8891`) at `0.0.0.0`.
+The server listens on `PORT` (default `8891`) at `::`, which takes IPv4 too.
+Railway's private network is IPv6-only on legacy environments.
 
 ## Docker
 
@@ -180,10 +185,15 @@ Configured by [`railway.toml`](railway.toml):
 
 - **Builder:** Nixpacks — `npm ci --omit=dev`
 - **Start:** `node server.js`
+- **Health check:** `/` (120s timeout). It answers only once Postgres is
+  reachable, so a deploy that can't connect keeps the previous one serving.
 - **Restart policy:** `ON_FAILURE`
 
-Railway provides `PORT`; set `JWT_SECRET`, `DJANGO_BASE_URL`, and the `PG_*`
-variables (or point them at a Railway Postgres) as service variables.
+Railway provides `PORT`; set `JWT_SECRET`, `COLLAB_INTERNAL_SECRET`,
+`DJANGO_BASE_URL`, and the `PG_*` variables (or point them at a Railway
+Postgres) as service variables. The runbook (genos-docs
+`operations/RAILWAY_DEPLOY.md` §4.3) has the values, and the private-network
+form of `DJANGO_BASE_URL`.
 
 ## CI
 
@@ -192,6 +202,8 @@ on push / PR: `npm ci`, `node --check server.js`, `npm test` (Node's built-in
 runner; [`bodyReplace.test.js`](bodyReplace.test.js) drives a real Hocuspocus
 over HTTP with an in-memory store, and [`access.test.js`](access.test.js) runs
 the real access hooks against a stub Django, with the real
-`@hocuspocus/provider` as the client — a dev dependency, never in the image),
+`@hocuspocus/provider` as the client — a dev dependency, never in the image;
+[`server.test.js`](server.test.js) boots the real entry point to check its
+refusals and that it asks Postgres for TLS),
 and a Docker build that imports each module from the image, since the
 `Dockerfile` copies source files by name.
