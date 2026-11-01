@@ -118,6 +118,9 @@ const CHIPS = [
     { type: "mention", props: { userId: "c54505c5-d24a-4f1a-bf23-ddd135645b88", userName: "Ken" } },
     { type: "mentionGroup", props: { groupId: "4", groupName: "design", memberCount: "3" } },
     { type: "hashTask", props: { projectId: "5", taskId: "1577", displayId: "MIP-708", title: "Chips" } },
+    // A compact task chip (MIP-739): `labelMode` must survive, or the chip
+    // grows its title back after the agent writes the body.
+    { type: "hashTask", props: { projectId: "5", taskId: "1608", displayId: "MIP-739", title: "Search", labelMode: "id" } },
     { type: "hashProject", props: { projectId: "5", projectName: "Genos-Alpha" } },
     {
         type: "hashNote",
@@ -146,7 +149,12 @@ test("@ mentions and # references are written with every prop (MIP-708)", async 
     const content = CHIPS.flatMap((chip) => [chip, { type: "text", text: " ", styles: {} }]);
     const res = await post({ documentName: "task-body:21", blocks: [{ type: "paragraph", content }] });
     assert.equal(res.status, 200);
-    assert.deepEqual(chipNodes(persisted("task-body:21")), CHIPS);
+    // A prop the writer left out is stored at its schema default, as the
+    // frontend editor would store it (a full task chip: labelMode "").
+    const withDefaults = CHIPS.map((c) =>
+        c.type === "hashTask" ? { ...c, props: { labelMode: "", ...c.props } } : c
+    );
+    assert.deepEqual(chipNodes(persisted("task-body:21")), withDefaults);
 });
 
 test("an empty body becomes one empty paragraph", async () => {
