@@ -83,9 +83,10 @@ and reconnects.
 
    The caller authenticates with a short-lived HS256 JWT signed with the
    shared secret and carrying `aud: "genos-collab-internal"`. A user access
-   token (no `aud`) is refused, and only `task-body:<id>`, `my-note:<id>` and
-   `task-note:<id>` documents can be written (genos-api's `update_task` and
-   `update_note`; MIP-697 added the two note prefixes).
+   token (no `aud`) is refused, and only `task-body:<id>`, `my-note:<id>`,
+   `task-note:<id>` and `chat-note:<id>` documents can be written (genos-api's
+   `update_task` and `update_note`; MIP-697 added the personal and task note
+   prefixes, MIP-749 the chat one).
 
 ## Document naming convention
 
