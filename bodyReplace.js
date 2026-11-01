@@ -75,7 +75,7 @@ const INLINE_CHIPS = {
     mention: { userName: "N/A", userId: "N/A" },
     mentionGroup: { groupName: "", groupId: "0", memberCount: "0" },
     customEmoji: { name: "", url: "" },
-    hashTask: { projectId: "", taskId: "", displayId: "", title: "" },
+    hashTask: { projectId: "", taskId: "", displayId: "", title: "", labelMode: "" },
     hashNote: {
         noteKind: "my",
         noteId: "",
