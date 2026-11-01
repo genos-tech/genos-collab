@@ -91,7 +91,7 @@ jobs:
       - name: Image ships every module server.js imports
         run: |
           docker build -t collab-ci .
-          docker run --rm --entrypoint node collab-ci -e "Promise.all(['./bodyReplace.js', './logger.js', './logRedaction.js', './access.js', './viewerComments.js', './transport.js'].map((m) => import(m)))"
+          docker run --rm --entrypoint node collab-ci -e "Promise.all(['./bodyReplace.js', './logger.js', './logRedaction.js', './access.js', './viewerComments.js', './transport.js', './orphanSweep.js'].map((m) => import(m)))"
 
   # Known-vulnerable dependencies (MIP-727), production deps only (what
   # `npm ci --omit=dev` ships). Report-only until it has been green for a

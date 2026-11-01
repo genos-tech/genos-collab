@@ -208,3 +208,64 @@ the real access hooks against a stub Django, with the real
 refusals and that it asks Postgres for TLS),
 and a Docker build that imports each module from the image, since the
 `Dockerfile` copies source files by name.
+
+## Orphan sweep (`yjs_documents` rows outliving their note or task)
+
+Deleting a note or task in genos-api never reaches this table, so the Yjs
+document of a deleted note or task stays here (MIP-728 / MIP-812). genos-api
+cannot remove it (this service writes the table), and nothing tells collab
+about a delete (the only api→collab call is `replace-blocks`), so the cleanup
+is a sweep you run on demand, not an on-delete hook.
+
+```
+npm run sweep:orphans                       # DRY RUN: counts only, deletes nothing
+npm run sweep:orphans -- --delete           # actually delete (read "Before --delete")
+```
+
+Flags: `--grace-days N` (default 30), `--max-delete N` (default 100; a run that
+would delete more aborts whole), `--include-soft-deleted-tasks` (see below).
+Exit code 0 on success, 2 when a guard aborted the run, 1 on any other error.
+
+**What counts as an orphan.** Only these are ever deleted:
+
+| Document | Parent table (genos-api, read-only) | Deleted when |
+| --- | --- | --- |
+| `my-note:<id>` | `origin_personalnotemaster` | row is gone |
+| `task-note:<id>` | `origin_tasknotemaster` | row is gone |
+| `chat-note:<id>` | `origin_chatnotemaster` | row is gone |
+| `task-body:<id>` | `origin_taskmaster` | row is gone |
+| `task-body:<id>` | `origin_taskmaster` + `origin_taskactivity` | only with `--include-soft-deleted-tasks`: `is_deleted` is true and the latest `deleted` activity is older than the grace |
+
+"Row is gone" also requires the document itself to have been idle for the grace
+period. Notes are hard-deleted with no deletion time, so a document going quiet
+is the only clock there is. Nothing else is ever deleted: a live parent keeps
+its document; a task that is soft-deleted stays (a soft-deleted task can be
+restored and its comment threads live only in the document) unless the flag is
+given, and then only past the grace with a recorded delete time; a name that is
+not exactly `<my-note|task-note|chat-note|task-body>:<positive integer, no
+leading zero>` is reported and kept; an id above the highest id the parent
+table holds is reported and kept (it points at the wrong database or a restored
+copy, not at a deleted row).
+
+**Connections.** `PG_*` (as `server.js`) reaches `yjs_documents`. The parent
+tables are read over `API_PG_HOST/PORT/DATABASE/USER/PASSWORD/SSLMODE/SSLROOTCERT`,
+each falling back to the matching `PG_*` (right when both live in one database,
+as in docker-compose). The parent connection, and the document connection of a
+dry run, are forced read-only by Postgres. Only `SELECT` on the four parent
+tables and `origin_taskactivity`, plus `DELETE` on `yjs_documents`, is needed.
+The sweep never reads the `data` column and never prints a document name: the
+report is counts per family and verdict, the id range of what would be deleted,
+and digit-masked shapes of unparseable names.
+
+**Guards that abort the run** (nothing deleted): a parent table that does not
+exist or is empty; a lookup error; more candidates than `--max-delete`. The
+candidates are computed twice and only those both passes agree on are deleted,
+and the `DELETE` itself carries `updated_at < cutoff`, so a document saved
+during the run survives.
+
+**Before `--delete`:** run the dry run and read it; check `PG_*` / `API_PG_*`
+point at the database genos-api actually uses (the "examined" count and the
+per-family `live` counts should look like your real notes and tasks); take a
+backup or confirm point-in-time recovery, since a deleted document (comment
+threads included) cannot be rebuilt; and set `--max-delete` to a little above
+the dry run's "would delete".
