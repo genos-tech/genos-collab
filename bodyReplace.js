@@ -60,9 +60,9 @@ export const TRANSACTION_ORIGIN = "api-body-replace";
 // (genos-frontend `useCollaborativeBlockNote.ts`).
 const FRAGMENT_NAME = "document-store";
 // The docs genos-api writes a body into: a task body (`update_task`,
-// MIP-694) and a personal or task note (`update_note`, MIP-697). Chat
-// notes stay shut — nothing in genos-api writes their body.
-const ALLOWED_DOCUMENT = /^(task-body|my-note|task-note):[1-9][0-9]*$/;
+// MIP-694) and a personal, task or chat note (`update_note`, MIP-697,
+// MIP-749).
+const ALLOWED_DOCUMENT = /^(task-body|my-note|task-note|chat-note):[1-9][0-9]*$/;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 // The frontend's inline chips, by type and prop defaults (genos-frontend
@@ -184,7 +184,7 @@ export async function handleReplaceBlocks({ request, instance, secret, logger })
         const payload = await readJson(request);
         const { documentName, blocks } = payload || {};
         if (typeof documentName !== "string" || !ALLOWED_DOCUMENT.test(documentName)) {
-            throw new HttpError(400, "documentName must be task-body:, my-note: or task-note:<id>");
+            throw new HttpError(400, "documentName must be task-body:, my-note:, task-note: or chat-note:<id>");
         }
         if (!Array.isArray(blocks)) throw new HttpError(400, "blocks must be an array");
 

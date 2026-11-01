@@ -188,8 +188,8 @@ test("no secret configured turns the endpoint off, whatever the token says", asy
     }
 });
 
-test("personal and task note docs are written like task bodies (MIP-697)", async () => {
-    for (const name of ["my-note:31", "task-note:32"]) {
+test("personal, task and chat note docs are written like task bodies (MIP-697, MIP-749)", async () => {
+    for (const name of ["my-note:31", "task-note:32", "chat-note:33"]) {
         seedStaleDoc(name);
         const res = await post({ documentName: name, blocks: RICH });
         assert.equal(res.status, 200, name);
@@ -199,13 +199,13 @@ test("personal and task note docs are written like task bodies (MIP-697)", async
     }
 });
 
-test("only task-body, my-note and task-note documents can be written", async () => {
-    const refused = ["chat-note:1", "task-body:abc", "task-body:0", "my-note:", "task-note:-1", "my-note:1:x", "", 5];
+test("only task-body and note documents can be written", async () => {
+    const refused = ["team-note:1", "task-body:abc", "task-body:0", "my-note:", "task-note:-1", "chat-note:0", "my-note:1:x", "", 5];
     for (const documentName of refused) {
         const res = await post({ documentName, blocks: RICH });
         assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(documentName)}`);
     }
-    assert.ok(!stored.has("chat-note:1"));
+    assert.ok(!stored.has("team-note:1"));
 });
 
 test("rejects malformed bodies and non-POST methods", async () => {
