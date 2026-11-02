@@ -8,11 +8,17 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { Hocuspocus } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
-import { BlockNoteEditor } from "@blocknote/core";
+import { BlockNoteEditor, defaultStyleSpecs } from "@blocknote/core";
 import { blocksToYDoc, yDocToBlocks } from "@blocknote/core/yjs";
 import jwt from "jsonwebtoken";
 import * as Y from "yjs";
-import { INTERNAL_AUDIENCE, REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
+import {
+    INTERNAL_AUDIENCE,
+    REPLACE_BLOCKS_PATH,
+    applyBlocksToDoc,
+    getSchemaHolder,
+    handleReplaceBlocks,
+} from "./bodyReplace.js";
 
 const SECRET = "test-collab-internal-secret";
 const FRAGMENT = "document-store";
@@ -232,4 +238,284 @@ test("other HTTP paths keep Hocuspocus's default response", async () => {
     const res = await fetch(`${baseUrl}/`);
     assert.equal(res.status, 200);
     assert.equal(await res.text(), "OK");
+});
+
+// ---------------------------------------------------------------------------
+// Bodies an EDITOR saved (note-version restore). Not only what genos-api's
+// markdown converter writes: the editors' custom `alert` block and every chip
+// have to convert, or the push throws and the live editor keeps the old text.
+// ---------------------------------------------------------------------------
+
+// The collab schema, as opposed to `editor` above (the default schema, which
+// cannot encode an alert or a chip). Anything read back through it only proves
+// the schema agrees with itself, so the alert tests also read the raw Yjs XML,
+// which is what the browser editor reads.
+const collabEditor = getSchemaHolder();
+
+// Blocks written the way an editor saves them: explicit ids, every prop,
+// `children`, `styles` on every text node. That shape is what `yDocToBlocks`
+// returns, so a deepEqual of the two is a real round trip.
+const text = (value, styles = {}) => ({ type: "text", text: value, styles });
+const paragraph = (id, content = [], props = {}, children = []) => ({
+    id,
+    type: "paragraph",
+    props: { backgroundColor: "default", textColor: "default", textAlignment: "left", ...props },
+    content,
+    children,
+});
+const alert = (id, content = [], props = {}, children = []) => ({
+    id,
+    type: "alert",
+    props: { textAlignment: "left", textColor: "default", type: "warning", ...props },
+    content,
+    children,
+});
+
+// One of every inline chip, each with every prop the frontend declares.
+const EDITOR_CHIPS = [
+    { type: "mention", props: { userName: "Ken", userId: "c54505c5-d24a-4f1a-bf23-ddd135645b88" } },
+    { type: "mentionGroup", props: { groupName: "design", groupId: "4", memberCount: "3" } },
+    { type: "customEmoji", props: { name: "party", url: "https://example.com/p.png" } },
+    {
+        type: "hashTask",
+        props: { projectId: "5", taskId: "1577", displayId: "MIP-708", title: "Chips", labelMode: "id" },
+    },
+    {
+        type: "hashNote",
+        props: {
+            noteKind: "task",
+            noteId: "9",
+            title: "Plan",
+            projectId: "5",
+            taskId: "1577",
+            chatType: "",
+            chatId: "",
+            threadId: "0",
+        },
+    },
+    { type: "hashChat", props: { chatId: "11111111-2222-3333-4444-555555555555", chatName: "eng" } },
+    { type: "hashProject", props: { projectId: "5", projectName: "Genos-Alpha" } },
+];
+
+// What a note holding every alert variant looks like when an editor saves it.
+const EDITOR_BODY = [
+    alert("al-warn", [text("Careful: ", { bold: true }), text("this drops the column")]),
+    alert("al-err", [{ type: "mention", props: EDITOR_CHIPS[0].props }, text(" broke it", { italic: true })], {
+        type: "error",
+        textAlignment: "center",
+        textColor: "red",
+    }),
+    alert(
+        "al-info",
+        [{ type: "link", href: "https://example.com/doc", content: [text("the doc")] }],
+        { type: "info", textAlignment: "right" }
+    ),
+    alert("al-empty", [], { type: "success" }),
+    alert("al-parent", [text("outer")], { type: "success" }, [
+        paragraph("al-child-p", [text("a child paragraph")]),
+        alert("al-child-al", [text("a nested alert")], { type: "info" }),
+    ]),
+    {
+        id: "li-1",
+        type: "bulletListItem",
+        props: { backgroundColor: "default", textColor: "default", textAlignment: "left" },
+        content: [text("a list item")],
+        children: [alert("al-in-list", [text("an alert under a list item")], { type: "error" })],
+    },
+    paragraph(
+        "p-chips",
+        EDITOR_CHIPS.flatMap((chip) => [chip, text(" ")])
+    ),
+    {
+        id: "h-1",
+        type: "heading",
+        props: {
+            backgroundColor: "default",
+            textColor: "default",
+            textAlignment: "left",
+            level: 2,
+            isToggleable: false,
+        },
+        content: [text("Summary")],
+        children: [],
+    },
+    { id: "code-1", type: "codeBlock", props: { language: "python" }, content: [text("print(1)")], children: [] },
+    { id: "div-1", type: "divider", props: {}, children: [] },
+];
+const EDITOR_ALERT_ATTRS = [
+    { textAlignment: "left", textColor: "default", type: "warning" },
+    { textAlignment: "center", textColor: "red", type: "error" },
+    { textAlignment: "right", textColor: "default", type: "info" },
+    { textAlignment: "left", textColor: "default", type: "success" },
+    { textAlignment: "left", textColor: "default", type: "success" },
+    { textAlignment: "left", textColor: "default", type: "info" },
+    { textAlignment: "left", textColor: "default", type: "error" },
+];
+
+// Elements of the given node names in the raw Yjs XML, in document order.
+const rawElements = (doc, names) => {
+    const out = [];
+    const walk = (node) => {
+        if (node instanceof Y.XmlElement) {
+            if (names.includes(node.nodeName)) out.push({ type: node.nodeName, props: node.getAttributes() });
+            node.toArray().forEach(walk);
+        }
+    };
+    doc.getXmlFragment(FRAGMENT).toArray().forEach(walk);
+    return out;
+};
+const rawAlertAttrs = (doc) => rawElements(doc, ["alert"]).map((e) => e.props);
+
+// A doc as a browser left it, built with the collab schema so it can hold an
+// alert: a body plus a comment thread.
+const seedEditorDoc = (name, blocks) => {
+    const doc = blocksToYDoc(collabEditor, blocks, FRAGMENT);
+    doc.getMap("threads").set("t1", new Y.Map([["id", "t1"]]));
+    stored.set(name, Y.encodeStateAsUpdate(doc));
+    return doc;
+};
+
+// The blocks a doc holds, as the JSON genos-api stores (`yDocToBlocks` leaves
+// `content: undefined` on chips and dividers, which JSON drops).
+const readBlocks = (doc) => JSON.parse(JSON.stringify(yDocToBlocks(collabEditor, doc, FRAGMENT)));
+
+const sameBytes = (a, b) => Buffer.from(a).equals(Buffer.from(b));
+
+test("the schema declares exactly the editors' blocks, chips and styles", () => {
+    // A tripwire: adding a type here (or in the editors) has to be deliberate.
+    // The editors' defaults minus audio / video, plus the `alert` block.
+    const { blockSchema, inlineContentSchema, styleSchema } = collabEditor.schema;
+    assert.deepEqual(Object.keys(blockSchema).sort(), [
+        "alert",
+        "bulletListItem",
+        "checkListItem",
+        "codeBlock",
+        "divider",
+        "file",
+        "heading",
+        "image",
+        "numberedListItem",
+        "paragraph",
+        "quote",
+        "table",
+        "toggleListItem",
+    ]);
+    assert.deepEqual(Object.keys(inlineContentSchema).sort(), [
+        "customEmoji",
+        "hashChat",
+        "hashNote",
+        "hashProject",
+        "hashTask",
+        "link",
+        "mention",
+        "mentionGroup",
+        "text",
+    ]);
+    // The editors register no custom style.
+    assert.deepEqual(Object.keys(styleSchema).sort(), Object.keys(defaultStyleSpecs).sort());
+    // The alert's props are the editor's: no more, no fewer.
+    assert.deepEqual(blockSchema.alert.propSchema.type, {
+        default: "warning",
+        values: ["warning", "error", "info", "success"],
+    });
+    assert.deepEqual(Object.keys(blockSchema.alert.propSchema).sort(), ["textAlignment", "textColor", "type"]);
+    assert.equal(blockSchema.alert.content, "inline");
+});
+
+test("an editor-saved body with alerts and chips converts and round-trips through the endpoint", async () => {
+    seedEditorDoc("task-body:41", [{ id: "old", type: "paragraph", content: "old stale body" }]);
+
+    const res = await post({ documentName: "task-body:41", blocks: EDITOR_BODY });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true });
+
+    const doc = persisted("task-body:41");
+    assert.deepEqual(readBlocks(doc), EDITOR_BODY);
+    // And the raw XML an editor reads: an `alert` element carrying exactly the
+    // editor's three props, in document order (nested ones included).
+    assert.deepEqual(rawAlertAttrs(doc), EDITOR_ALERT_ATTRS);
+    // The chips, in document order: the mention inside the error alert first,
+    // then the paragraph that holds one of each.
+    assert.deepEqual(
+        rawElements(doc, EDITOR_CHIPS.map((c) => c.type)),
+        [EDITOR_CHIPS[0], ...EDITOR_CHIPS].map(({ type, props }) => ({ type, props }))
+    );
+    assert.equal(doc.getMap("threads").size, 1, "threads live in the same doc and must survive");
+});
+
+test("applyBlocksToDoc converts an editor-saved body onto an empty doc without throwing", () => {
+    const doc = new Y.Doc();
+    assert.doesNotThrow(() => applyBlocksToDoc(doc, EDITOR_BODY));
+    assert.deepEqual(readBlocks(doc), EDITOR_BODY);
+});
+
+test("an alert with only the editor's defaults is stored at those defaults", () => {
+    const doc = new Y.Doc();
+    applyBlocksToDoc(doc, [{ type: "alert", content: "bare" }]);
+    assert.deepEqual(rawAlertAttrs(doc), [{ textAlignment: "left", textColor: "default", type: "warning" }]);
+});
+
+test("a block type the editors do not have still fails and leaves the doc untouched", async () => {
+    const seed = [alert("al-old", [text("old alert")], { type: "info" }), paragraph("p-old", [text("old body")])];
+    const bogus = { id: "x", type: "notABlock", props: {}, content: [], children: [] };
+
+    // Direct: it throws (the message is BlockNote's own and has changed
+    // between versions, so only the failure is pinned).
+    assert.throws(() => applyBlocksToDoc(new Y.Doc(), [bogus]));
+
+    // Through the endpoint: a 500, and the stored doc keeps its bytes. The
+    // second body mixes a valid alert with the bogus block: conversion
+    // finishes before any Yjs change, so nothing of the valid half lands.
+    for (const [i, blocks] of [[bogus], [alert("al-new", [text("new")]), bogus]].entries()) {
+        const name = `task-body:${42 + i}`;
+        seedEditorDoc(name, seed);
+        const before = stored.get(name);
+        const res = await post({ documentName: name, blocks });
+        assert.equal(res.status, 500, `body ${i}`);
+        assert.deepEqual(await res.json(), { error: "replace failed" });
+        assert.ok(sameBytes(stored.get(name), before), `body ${i}: stored doc must be untouched`);
+        assert.deepEqual(
+            readBlocks(persisted(name)).map((b) => b.id),
+            ["al-old", "p-old"]
+        );
+    }
+
+    // The same for an unknown inline type, which says so by name.
+    const doc = new Y.Doc();
+    assert.throws(
+        () => applyBlocksToDoc(doc, [{ type: "paragraph", content: [{ type: "notAChip", props: {} }] }]),
+        /notAChip not found in schema/
+    );
+    assert.equal(doc.getXmlFragment(FRAGMENT).length, 0, "a failed conversion writes nothing");
+});
+
+test("an older alert is diff-deleted and diff-updated in a live doc, comment threads kept", async () => {
+    const OLD = [
+        alert("al-old", [text("old warning")], { type: "warning" }, [
+            alert("al-old-child", [text("nested old alert")], { type: "info" }),
+        ]),
+        paragraph("p-keep", [text("keep me")]),
+    ];
+
+    // The restored version has no alert at all: the old one (and its nested
+    // alert) are deleted by the diff.
+    seedEditorDoc("my-note:43", OLD);
+    const withoutAlert = [paragraph("p-keep", [text("keep me")]), paragraph("p-new", [text("restored")])];
+    assert.equal((await post({ documentName: "my-note:43", blocks: withoutAlert })).status, 200);
+    let doc = persisted("my-note:43");
+    assert.deepEqual(readBlocks(doc), withoutAlert);
+    assert.deepEqual(rawAlertAttrs(doc), []);
+    assert.equal(doc.getMap("threads").size, 1, "threads must survive the alert being deleted");
+
+    // The restored version keeps the alert but changes its type and text.
+    seedEditorDoc("task-note:44", OLD);
+    const changed = [
+        alert("al-old", [text("restored error")], { type: "error", textAlignment: "center" }),
+        paragraph("p-keep", [text("keep me")]),
+    ];
+    assert.equal((await post({ documentName: "task-note:44", blocks: changed })).status, 200);
+    doc = persisted("task-note:44");
+    assert.deepEqual(readBlocks(doc), changed);
+    assert.deepEqual(rawAlertAttrs(doc), [{ textAlignment: "center", textColor: "default", type: "error" }]);
+    assert.equal(doc.getMap("threads").size, 1, "threads must survive the alert being rewritten");
 });
