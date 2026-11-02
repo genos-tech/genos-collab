@@ -25,14 +25,36 @@ export function readOnlyFor(body) {
     return !(body.role_id === null || WRITE_ROLES.has(body.role_id));
 }
 
+// What the client is told when a document was refused only because Django
+// could not be asked (MIP-921). Every other refusal reaches it as
+// Hocuspocus' own `permission-denied`. The client matches this literal
+// (genos-frontend, useCollaborativeBlockNote) to reconnect instead of
+// settling for its offline copy, so it never changes.
+export const ACCESS_CHECK_UNAVAILABLE = "access-check-unavailable";
+
+// Opening a document asks again when Django doesn't answer: a deploy of the
+// api swaps its containers and the edge answers 502 for a few seconds, and a
+// refused open leaves the person in a dead editor until they reopen it. Two
+// retries, 1 s then 2 s after the failure, so about 3 s of waiting.
+export const OPEN_RETRY_DELAYS_MS = [1000, 2000];
+// Each try is abandoned after this long. `fetch` has no timeout of its own,
+// and a Django that accepts the connection and never answers would otherwise
+// run the whole open past Hocuspocus' `timeout` (30 s, not set in server.js):
+// it then closes the socket with 4401, which stops the provider retrying for
+// good. With these numbers the worst case is 3 tries x 4 s + 3 s = 15 s, half.
+export const OPEN_ATTEMPT_TIMEOUT_MS = 4000;
+
 // One access check. Resolves to one of:
 //   { allow: true, readOnly }        Django said 200
 //   { allow: false, code, reason }   Django said no (400/401/403/404)
-//   { allow: null }                  no answer: transport error, 5xx, other
-// Never throws, so each caller picks its own failure mode: opening a
-// document fails closed, the re-check keeps a connection Django already let
-// in when it can't be asked.
-export async function checkAccess({ baseUrl, documentName, token, fetchImpl = fetch, logger }) {
+//   { allow: null, detail }          no answer: transport error, 5xx, other;
+//                                    `detail` says which, for the caller's log
+// Never throws and never logs, so each caller picks its own failure mode and
+// its own volume: opening a document fails closed and says so once, the
+// re-check keeps a connection Django already let in and summarizes a whole
+// sweep in one line. `timeoutMs` abandons the try (as a no-answer) after
+// that long; without it the try waits as long as Django does.
+export async function checkAccess({ baseUrl, documentName, token, fetchImpl = fetch, timeoutMs }) {
     let res;
     try {
         res = await fetchImpl(`${baseUrl}/collab/access/check/`, {
@@ -42,10 +64,16 @@ export async function checkAccess({ baseUrl, documentName, token, fetchImpl = fe
                 Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({ document_name: documentName }),
+            signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
         });
     } catch (err) {
-        logger.error("access check fetch failed:", err);
-        return { allow: null };
+        return {
+            allow: null,
+            detail:
+                err?.name === "TimeoutError"
+                    ? `timed out after ${timeoutMs}ms`
+                    : `fetch failed: ${err?.cause?.code ?? err?.message}`,
+        };
     }
     if (res.status === 200) {
         const body = await res.json().catch(() => undefined);
@@ -59,8 +87,24 @@ export async function checkAccess({ baseUrl, documentName, token, fetchImpl = fe
     if (res.status === 400 || res.status === 403 || res.status === 404) {
         return { allow: false, ...Forbidden };
     }
-    logger.error(`access check returned unexpected status=${res.status} for doc=${documentName}`);
-    return { allow: null };
+    return { allow: null, detail: `status=${res.status}` };
+}
+
+// `checkAccess` for opening a document: a no-answer is asked again after each
+// of `delaysMs`, and a real answer (yes or no) is final at once. Gives up with
+// the last no-answer and `attempts`, how many tries it made.
+export async function checkAccessForOpen({
+    delaysMs = OPEN_RETRY_DELAYS_MS,
+    attemptTimeoutMs = OPEN_ATTEMPT_TIMEOUT_MS,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    ...request
+}) {
+    for (let attempt = 0; ; attempt++) {
+        const verdict = await checkAccess({ ...request, timeoutMs: attemptTimeoutMs });
+        if (verdict.allow !== null) return verdict;
+        if (attempt >= delaysMs.length) return { ...verdict, attempts: attempt + 1 };
+        await sleep(delaysMs[attempt]);
+    }
 }
 
 // At most this many checks in flight per sweep, so a sweep over every open
@@ -72,7 +116,10 @@ const SWEEP_CONCURRENCY = 8;
 //   - role changed → `readOnly` follows it in place (Hocuspocus reads it on
 //     every incoming update, so no reconnect is needed);
 //   - no answer → left alone. The connection was let in by a real check, and
-//     a Django blip must not drop every open editor at once.
+//     a Django blip must not drop every open editor at once. A sweep that
+//     got no answer says so in ONE warning (how many checks, and why), not
+//     one error per document: a deploy used to print a line per open
+//     document, every minute, for as long as Django took to come back.
 // Direct connections (bodyReplace.js) aren't in `getConnections()`, so the
 // server's own writes are never re-checked.
 export function startAccessRecheck({ instance, check, intervalMs, logger }) {
@@ -90,9 +137,21 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
             }
             // Two tabs of one user on one document share a token: ask once.
             const verdicts = new Map();
+            const noAnswer = new Map(); // detail → checks that got no answer
             const verdictFor = (documentName, token) => {
                 const key = `${documentName}\n${token}`;
-                if (!verdicts.has(key)) verdicts.set(key, check(documentName, token));
+                if (!verdicts.has(key)) {
+                    verdicts.set(
+                        key,
+                        Promise.resolve(check(documentName, token)).then((verdict) => {
+                            if (verdict.allow === null) {
+                                const detail = verdict.detail ?? "unknown";
+                                noAnswer.set(detail, (noAnswer.get(detail) ?? 0) + 1);
+                            }
+                            return verdict;
+                        }),
+                    );
+                }
                 return verdicts.get(key);
             };
             const worker = async () => {
@@ -117,6 +176,14 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
                 }
             };
             await Promise.all(Array.from({ length: SWEEP_CONCURRENCY }, worker));
+            if (noAnswer.size > 0) {
+                const unanswered = [...noAnswer.values()].reduce((sum, n) => sum + n, 0);
+                const why = [...noAnswer].map(([detail, n]) => `${detail} x${n}`).join(", ");
+                logger.warn(
+                    `access re-check: ${unanswered} of ${verdicts.size} access checks got no answer ` +
+                        `(${why}); the connections they cover were left open`,
+                );
+            }
         } catch (err) {
             logger.error("access re-check sweep failed:", err);
         } finally {
@@ -133,7 +200,13 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
 // The Hocuspocus hooks that decide who may open a document and what they
 // may do with it, for server.js to spread into its configuration. `sweep`
 // runs the re-check now (tests; the timer runs it every `recheckMs`).
-export function accessHooks({ secret, djangoBaseUrl, recheckMs, logger }) {
+export function accessHooks({
+    secret,
+    djangoBaseUrl,
+    recheckMs,
+    logger,
+    openRetryDelaysMs = OPEN_RETRY_DELAYS_MS,
+}) {
     // Django owns the document-name grammar (`views/note/collab_access_views.py`).
     // server.js used to parse the `my-note:` / `task-note:` / `chat-note:`
     // prefixes itself and map them to Django's numeric note-type constants by
@@ -141,7 +214,10 @@ export function accessHooks({ secret, djangoBaseUrl, recheckMs, logger }) {
     // unrecognised prefix was ALLOW. `task-body:` fell into that default, so
     // any valid token could read and write any task's body.
     const askDjango = (documentName, token) =>
-        checkAccess({ baseUrl: djangoBaseUrl, documentName, token, logger });
+        checkAccess({ baseUrl: djangoBaseUrl, documentName, token });
+    // Opening is where a person is waiting, so it asks again (MIP-921).
+    const askDjangoToOpen = (documentName, token) =>
+        checkAccessForOpen({ baseUrl: djangoBaseUrl, documentName, token, delaysMs: openRetryDelaysMs });
     let recheck = null;
 
     const hooks = {
@@ -173,11 +249,23 @@ export function accessHooks({ secret, djangoBaseUrl, recheckMs, logger }) {
 
             // A valid signature only says WHO you are. Django says what you
             // may open, and whether you may change it.
-            const verdict = await askDjango(documentName, token);
+            const verdict = await askDjangoToOpen(documentName, token);
             if (verdict.allow === null) {
                 // Fail-closed: a Django outage must not become a free-for-all
-                // read of every document.
-                throw new Error("Permission check failed");
+                // read of every document. Still refused after the retries,
+                // but the client is told it was because Django couldn't be
+                // asked: Hocuspocus sends an error's `reason` (and
+                // otherwise `permission-denied`) in the PermissionDenied
+                // message, which the provider hands to onAuthenticationFailed.
+                // The message stays fixed: Hocuspocus prints it to the log
+                // outside logRedaction.
+                logger.warn(
+                    `access check unavailable user=${decoded.user_id} doc=${documentName} ` +
+                        `attempts=${verdict.attempts} last=${verdict.detail}`,
+                );
+                throw Object.assign(new Error("Permission check failed"), {
+                    reason: ACCESS_CHECK_UNAVAILABLE,
+                });
             }
             if (!verdict.allow) {
                 logger.warn(`denied user=${decoded.user_id} doc=${documentName} code=${verdict.code}`);

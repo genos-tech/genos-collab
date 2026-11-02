@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { Hocuspocus } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import { HocuspocusProvider, HocuspocusProviderWebsocket, WebSocketStatus } from "@hocuspocus/provider";
 import { BlockNoteEditor } from "@blocknote/core";
 import { blocksToYDoc } from "@blocknote/core/yjs";
 import { CommentsExtension, DefaultThreadStoreAuth, YjsThreadStore } from "@blocknote/core/comments";
@@ -17,15 +17,33 @@ import { yXmlFragmentToProseMirrorRootNode, updateYFragment } from "y-prosemirro
 import { Transform } from "prosemirror-transform";
 import jwt from "jsonwebtoken";
 import * as Y from "yjs";
-import { accessHooks, checkAccess, readOnlyFor } from "./access.js";
+import {
+    ACCESS_CHECK_UNAVAILABLE,
+    OPEN_ATTEMPT_TIMEOUT_MS,
+    OPEN_RETRY_DELAYS_MS,
+    accessHooks,
+    checkAccess,
+    checkAccessForOpen,
+    readOnlyFor,
+    startAccessRecheck,
+} from "./access.js";
 import { isCommentOnlyUpdate } from "./viewerComments.js";
 
 const SECRET = "test-shared-secret";
 const FRAGMENT = "document-store";
 const quiet = { info() {}, warn() {}, error() {} };
+const TEST_RETRY_DELAYS_MS = [10, 20];
+
+// A logger that keeps what it was told, by level.
+const recorder = () => {
+    const lines = { info: [], warn: [], error: [] };
+    const log = (level) => (...args) => lines[level].push(args.join(" "));
+    return { lines, info: log("info"), warn: log("warn"), error: log("error") };
+};
 
 // What Django answers, per `${documentName} ${userId}`: a status, and the
-// body for a 200. Missing means 403. `null` means the connection drops.
+// body for a 200. Missing means 403. `null` means the connection drops. An
+// array is a sequence of those, one per request, the last one sticking.
 const django = new Map();
 const djangoCalls = [];
 let djangoRequests = 0; // including the ones Django refused as unauthenticated
@@ -57,7 +75,8 @@ before(async () => {
             const { document_name } = JSON.parse(raw);
             const key = `${document_name} ${userId}`;
             djangoCalls.push(key);
-            const answer = django.has(key) ? django.get(key) : { status: 403 };
+            let answer = django.has(key) ? django.get(key) : { status: 403 };
+            if (Array.isArray(answer)) answer = answer.length > 1 ? answer.shift() : answer[0];
             if (answer === null) {
                 req.socket.destroy();
                 return;
@@ -70,7 +89,14 @@ before(async () => {
     djangoUrl = `http://127.0.0.1:${djangoServer.address().port}/api/v2`;
 
     // server.js's own hooks. A long re-check interval: each test sweeps by hand.
-    const access = accessHooks({ secret: SECRET, djangoBaseUrl: djangoUrl, recheckMs: 3_600_000, logger: quiet });
+    // The open-time retry waits are short here: the real ones are seconds.
+    const access = accessHooks({
+        secret: SECRET,
+        djangoBaseUrl: djangoUrl,
+        recheckMs: 3_600_000,
+        logger: quiet,
+        openRetryDelaysMs: TEST_RETRY_DELAYS_MS,
+    });
     recheck = { sweep: access.sweep };
     server = new Hocuspocus({
         port: 0,
@@ -273,7 +299,7 @@ test("a token signed with another secret is refused before Django is asked", asy
     const name = seedNote();
     grant(name, "forger", 1);
     const tab = await open(name, "forger", new Y.Doc(), jwt.sign({ user_id: "forger" }, "not-the-secret"));
-    assert.equal(tab.events.denied.length, 1);
+    assert.deepEqual(tab.events.denied, ["permission-denied"]);
     assert.equal(tab.provider.isSynced, false);
     assert.equal(djangoRequests, 0);
     tab.close();
@@ -289,6 +315,150 @@ test("refused or unanswered checks still keep the document closed", async () => 
         assert.equal(tab.provider.isSynced, false, user);
         tab.close();
     }
+});
+
+// ---------------------------------------------------------------------------
+// Opening while Django can't answer (MIP-921): a deploy swaps Django's
+// containers and the edge answers 502 for a few seconds.
+
+test("an unanswered check is retried, and the document opens once Django answers", async () => {
+    const name = seedNote();
+    django.set(`${name} u`, [{ status: 502 }, { status: 200, body: { role_id: 2 } }]);
+    const tab = await open(name, "u");
+    assert.deepEqual(tab.events.denied, []);
+    assert.equal(tab.provider.isSynced, true);
+    assert.equal(tab.provider.authorizedScope, "read-write");
+    assert.equal(djangoCalls.length, 2);
+    tab.close();
+});
+
+test("a transport error is retried the same way", async () => {
+    const name = seedNote();
+    django.set(`${name} u`, [null, { status: 200, body: { role_id: 3 } }]);
+    const tab = await open(name, "u");
+    assert.equal(tab.provider.isSynced, true);
+    assert.equal(tab.provider.authorizedScope, "readonly", "the retry's role is applied, not a default");
+    assert.equal(djangoCalls.length, 2);
+    tab.close();
+});
+
+test("still no answer after the retries: refused with a reason the client can tell apart", async () => {
+    const name = seedNote();
+    django.set(`${name} u`, { status: 502 });
+    const tab = await open(name, "u");
+    assert.deepEqual(tab.events.denied, [ACCESS_CHECK_UNAVAILABLE]);
+    assert.equal(ACCESS_CHECK_UNAVAILABLE, "access-check-unavailable", "the frontend matches this literal");
+    assert.equal(tab.provider.isSynced, false);
+    assert.equal(djangoCalls.length, 1 + TEST_RETRY_DELAYS_MS.length, "first try plus one per delay");
+    tab.close();
+});
+
+test("a genuine refusal is not retried and keeps its old reason", async () => {
+    const name = seedNote();
+    django.set(`${name} stranger`, { status: 404 });
+    django.set(`${name} outsider`, { status: 403 });
+    django.set(`${name} expired`, { status: 401 });
+    for (const user of ["stranger", "outsider", "expired"]) {
+        djangoCalls.length = 0;
+        const tab = await open(name, user);
+        assert.deepEqual(tab.events.denied, ["permission-denied"], user);
+        assert.equal(djangoCalls.length, 1, `${user}: asked once`);
+        tab.close();
+    }
+});
+
+// What the editor does about that reason (useCollaborativeBlockNote): the
+// provider has already detached itself, so it has to reconnect. Hocuspocus
+// leaves the denied socket open and ignores a second Authentication message
+// for the same document on it, so `connect()` alone does nothing: the socket
+// has to be dropped first.
+test("after the unavailable refusal, only a fresh socket re-authenticates", async () => {
+    const name = seedNote();
+    // The first open uses up three 502s (the try and its two retries).
+    django.set(`${name} u`, [{ status: 502 }, { status: 502 }, { status: 502 }, { status: 200, body: { role_id: 2 } }]);
+    const tab = await open(name, "u");
+    assert.deepEqual(tab.events.denied, [ACCESS_CHECK_UNAVAILABLE]);
+    const asked = djangoCalls.length;
+
+    await tab.provider.connect();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(djangoCalls.length, asked, "connect() on the still-open socket reaches Django again");
+    assert.equal(tab.provider.isSynced, false);
+
+    tab.socket.disconnect();
+    await until("the socket to go down", () => tab.socket.status === WebSocketStatus.Disconnected);
+    await tab.provider.connect();
+    await until("the document to sync", () => tab.provider.isSynced);
+    assert.equal(tab.provider.authorizedScope, "read-write");
+    assert.equal(djangoCalls.length, asked + 1);
+    tab.close();
+});
+
+test("the open-time retries leave room inside Hocuspocus' auth timeout", () => {
+    // server.js doesn't set `timeout`, so Hocuspocus' 30 s applies, and a
+    // connection that hasn't opened a document by then is closed with 4401,
+    // which stops the provider from ever retrying.
+    const HOCUSPOCUS_TIMEOUT_MS = 30_000;
+    const attempts = OPEN_RETRY_DELAYS_MS.length + 1;
+    const waits = OPEN_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0);
+    assert.ok(waits >= 2_500 && waits <= 3_500, `about 3 s of waiting, got ${waits} ms`);
+    const worstCase = waits + attempts * OPEN_ATTEMPT_TIMEOUT_MS;
+    assert.ok(worstCase <= HOCUSPOCUS_TIMEOUT_MS / 2, `worst case ${worstCase} ms`);
+});
+
+test("checkAccessForOpen: retries only a no-answer, then reports how many tries it took", async () => {
+    const slept = [];
+    const sleep = async (ms) => void slept.push(ms);
+    const answers = (...statuses) => {
+        const calls = [];
+        const fetchImpl = async () => {
+            calls.push(1);
+            const status = statuses.length > 1 ? statuses.shift() : statuses[0];
+            return new Response('{"role_id":1}', { status });
+        };
+        return { calls, fetchImpl };
+    };
+    const ask = (fetchImpl) =>
+        checkAccessForOpen({ baseUrl: "http://x", documentName: "d", token: "t", fetchImpl, sleep, delaysMs: [5, 7], logger: quiet });
+
+    const recovers = answers(502, 200);
+    assert.deepEqual(await ask(recovers.fetchImpl), { allow: true, readOnly: false });
+    assert.equal(recovers.calls.length, 2);
+    assert.deepEqual(slept, [5]);
+
+    slept.length = 0;
+    const down = answers(502);
+    assert.deepEqual(await ask(down.fetchImpl), { allow: null, detail: "status=502", attempts: 3 });
+    assert.equal(down.calls.length, 3);
+    assert.deepEqual(slept, [5, 7]);
+
+    for (const status of [400, 401, 403, 404]) {
+        slept.length = 0;
+        const refused = answers(status);
+        assert.equal((await ask(refused.fetchImpl)).allow, false, String(status));
+        assert.equal(refused.calls.length, 1, `${status} is an answer, not retried`);
+        assert.deepEqual(slept, []);
+    }
+});
+
+test("checkAccessForOpen: a Django that hangs is abandoned at the attempt timeout", async () => {
+    const hang = (url, { signal }) =>
+        new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    const started = Date.now();
+    const verdict = await checkAccessForOpen({
+        baseUrl: "http://x",
+        documentName: "d",
+        token: "t",
+        fetchImpl: hang,
+        sleep: async () => {},
+        delaysMs: [1],
+        attemptTimeoutMs: 40,
+        logger: quiet,
+    });
+    assert.equal(verdict.allow, null);
+    assert.equal(verdict.attempts, 2);
+    assert.match(verdict.detail, /timed out after 40ms/);
+    assert.ok(Date.now() - started < 1000, "bounded by the timeout, not by Django");
 });
 
 // ---------------------------------------------------------------------------
@@ -455,6 +625,80 @@ test("a Django outage keeps open connections as they are", async () => {
     tab.close();
 });
 
+// A sweep over many documents during a deploy used to log one error per
+// document, every minute (MIP-921). Fake connections: this is about the log.
+function fakeInstance(documents) {
+    const closed = [];
+    const instance = {
+        documents: new Map(
+            documents.map((name) => [
+                name,
+                {
+                    name,
+                    getConnections: () => [
+                        {
+                            context: { userId: "u", token: `t-${name}` },
+                            readOnly: false,
+                            close: (why) => closed.push([name, why.code]),
+                        },
+                    ],
+                },
+            ]),
+        ),
+    };
+    return { instance, closed };
+}
+
+test("a sweep that can't reach Django logs one summary, not a line per document", async () => {
+    const log = recorder();
+    const { instance, closed } = fakeInstance(["task-body:1", "task-body:2", "my-note:3"]);
+    const check = (documentName, token) =>
+        checkAccess({
+            baseUrl: "http://x",
+            documentName,
+            token,
+            fetchImpl: async () => new Response("", { status: 502 }),
+            logger: log,
+        });
+    const sweeper = startAccessRecheck({ instance, check, intervalMs: 3_600_000, logger: log });
+    await sweeper.sweep();
+    sweeper.stop();
+
+    assert.deepEqual(log.lines.error, [], "no per-document error lines");
+    assert.equal(log.lines.warn.length, 1);
+    assert.match(log.lines.warn[0], /3 of 3 access checks/);
+    assert.match(log.lines.warn[0], /status=502 x3/);
+    assert.deepEqual(closed, [], "and nobody is dropped");
+});
+
+test("a sweep with every check answered logs no summary", async () => {
+    const log = recorder();
+    const { instance } = fakeInstance(["task-body:1", "task-body:2"]);
+    const check = async () => ({ allow: true, readOnly: false });
+    const sweeper = startAccessRecheck({ instance, check, intervalMs: 3_600_000, logger: log });
+    await sweeper.sweep();
+    sweeper.stop();
+    assert.deepEqual(log.lines, { info: [], warn: [], error: [] });
+});
+
+test("a real refusal in a sweep is still logged per user and document, next to the summary", async () => {
+    const log = recorder();
+    const { instance, closed } = fakeInstance(["task-body:1", "task-body:2", "my-note:3"]);
+    const check = async (documentName) => {
+        if (documentName === "task-body:1") return { allow: false, code: 4403, reason: "Forbidden" };
+        if (documentName === "task-body:2") return { allow: null, detail: "status=502" };
+        return { allow: true, readOnly: false };
+    };
+    const sweeper = startAccessRecheck({ instance, check, intervalMs: 3_600_000, logger: log });
+    await sweeper.sweep();
+    sweeper.stop();
+
+    assert.deepEqual(closed, [["task-body:1", 4403]]);
+    assert.equal(log.lines.warn.length, 2);
+    assert.ok(log.lines.warn.some((line) => /revoked user=u doc=task-body:1 code=4403/.test(line)));
+    assert.ok(log.lines.warn.some((line) => /1 of 3 access checks/.test(line)));
+});
+
 test("a connection with no token to re-check with is closed", async () => {
     const name = seedNote();
     grant(name, "u", 2);
@@ -500,12 +744,25 @@ test("checkAccess maps every status, and reads an unparseable 200 as read-only",
         assert.deepEqual(await ask(answer(status)), { allow: false, code: 4403, reason: "Forbidden" }, String(status));
     }
     for (const status of [302, 429, 500, 503]) {
-        assert.deepEqual(await ask(answer(status)), { allow: null }, String(status));
+        assert.deepEqual(await ask(answer(status)), { allow: null, detail: `status=${status}` }, String(status));
     }
     assert.deepEqual(
         await ask(async () => {
             throw new Error("ECONNREFUSED");
         }),
-        { allow: null },
+        { allow: null, detail: "fetch failed: ECONNREFUSED" },
     );
+});
+
+test("checkAccess does not log a no-answer itself; its caller decides how loudly", async () => {
+    const log = recorder();
+    const verdict = await checkAccess({
+        baseUrl: "http://x",
+        documentName: "task-body:1211",
+        token: "t",
+        fetchImpl: async () => new Response("", { status: 502 }),
+        logger: log,
+    });
+    assert.equal(verdict.allow, null);
+    assert.deepEqual(log.lines, { info: [], warn: [], error: [] });
 });
