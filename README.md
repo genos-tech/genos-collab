@@ -32,6 +32,17 @@ and reconnects.
    rejects the connection. A Django outage denies access rather than leaking
    every document.
 
+   Before refusing for want of an answer, opening a document **asks twice
+   more** (1 s, then 2 s later; each try is abandoned after 4 s, so the open
+   takes 15 s at the very worst against Hocuspocus' 30 s auth timeout). A
+   deploy of the api answers 502 for a few seconds, and a refused open
+   leaves the person in a dead editor. Only a no-answer is retried: a 400,
+   401, 403 or 404 is an answer and is final. If there is still no answer, the
+   connection is refused with the reason **`access-check-unavailable`** (any
+   other refusal reaches the client as Hocuspocus' `permission-denied`), which
+   genos-frontend matches to reconnect instead of settling for its offline
+   copy. Treat that string as a contract.
+
    Django owns the document-name grammar, so a new collaborative surface is
    a change in one repo. This server no longer parses prefixes.
 
@@ -63,7 +74,9 @@ and reconnects.
      an expired token (the provider then stops retrying with it);
    - **role changed** → `readOnly` follows it in place, no reconnect;
    - **no answer** (Django down, 5xx) → left alone. The connection was let in
-     by a real check, and a Django blip must not drop every open editor.
+     by a real check, and a Django blip must not drop every open editor. The
+     sweep logs it as one warning (how many checks, and why), not a line per
+     document.
 
 4. **Load / store state.** The
    [`@hocuspocus/extension-database`](https://tiptap.dev/docs/hocuspocus/server/extensions#database)
