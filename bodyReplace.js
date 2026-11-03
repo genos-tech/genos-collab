@@ -24,14 +24,23 @@
 //   Database extension (or reuses the in-memory one), and `transact` runs
 //   the store hook immediately, so a 200 means the new body is persisted.
 //
-// The schema is the default blocks plus the frontend's inline chips. Bodies
-// from the API come from genos-api's `markdown_to_blocks` (paragraph /
-// heading / lists / quote / codeBlock / divider / table), and since MIP-708
-// their inline content carries `@` mentions and `#` references as well as
-// text and links. Converting a block with an inline type the schema lacks
-// throws ("node type mention not found in schema"), so every chip the editor
-// can render is declared here. Custom BLOCKS (alert) still aren't: the API
-// never writes one, and diff-deleting an old one is a pure Yjs op.
+// The schema is what the collaborative editors register: the default blocks
+// (minus audio / video, which the editors drop), the code block, the
+// frontend's inline chips and its `alert` block. It has to cover everything
+// an editor can SAVE, not only what genos-api's own `markdown_to_blocks`
+// writes (paragraph / heading / lists / quote / codeBlock / divider / table,
+// plus `@` / `#` chips since MIP-708): api also pushes a stored body that an
+// editor wrote, such as an older version of a note being restored, and that
+// can hold an `alert`. Converting a block whose type the schema lacks throws
+// (an unknown inline type: "node type mention not found in schema"; an
+// unknown block type: a TypeError from the block conversion), the push
+// fails, and the open editor keeps the old text. So every block and chip the editors can
+// render is declared here, with the same type name, props, defaults and
+// content kind. It must stay in step with the editors' `BlockNoteSchema.create`
+// calls (genos-frontend `bnTaskPreview.tsx`, `bnMyNoteEditor.tsx`,
+// `bnTaskNoteEditor.tsx`, `bnChatNoteEditor.tsx`): a block or inline type
+// added there has to be added here before it can be restored. A type the
+// editors do not have still fails, on purpose.
 //
 // Auth: an HS256 JWT signed with COLLAB_INTERNAL_SECRET (the same value as
 // genos-api's) and audience `INTERNAL_AUDIENCE`. That secret signs nothing
@@ -44,10 +53,12 @@
 import {
     BlockNoteEditor,
     BlockNoteSchema,
+    createBlockSpec,
     createCodeBlockSpec,
     createInlineContentSpec,
     defaultBlockSpecs,
     defaultInlineContentSpecs,
+    defaultProps,
 } from "@blocknote/core";
 import { blocksToYXmlFragment } from "@blocknote/core/yjs";
 import jwt from "jsonwebtoken";
@@ -105,17 +116,46 @@ const inlineChipSpecs = () =>
         ])
     );
 
-// Schema holder only — never mounted. Mirrors the task editor's schema
-// minus its custom blocks (see the header); codeBlock gets the same spec
-// so a fenced block's `language` prop round-trips.
+// The editors' `alert` block (genos-frontend `sub/Alert.tsx`), by the same
+// type, props and content kind. `textAlignment` and `textColor` are the
+// default-prop definitions the editor spreads in, and `type` carries the same
+// default and value list. The frontend sets no `meta`, so neither do we.
+// Only the prop NAMES, the defaults and `content: "inline"` matter for
+// conversion; the render is never called (nothing mounts the holder), but
+// BlockNote requires one, and `content: "inline"` needs a `contentDOM`.
+const alertBlockSpec = createBlockSpec(
+    {
+        type: "alert",
+        propSchema: {
+            textAlignment: defaultProps.textAlignment,
+            textColor: defaultProps.textColor,
+            type: { default: "warning", values: ["warning", "error", "info", "success"] },
+        },
+        content: "inline",
+    },
+    {
+        render: () => {
+            const dom = document.createElement("div");
+            return { dom, contentDOM: dom };
+        },
+    }
+);
+
+// Schema holder only — never mounted. Mirrors the collaborative editors'
+// schema (see the header); codeBlock gets the same spec so a fenced block's
+// `language` prop round-trips. The editors build theirs from `codeBlockOptions`
+// (`@blocknote/code-block`, default language "javascript"), which this repo
+// does not depend on: here a code block written WITHOUT a language is "text",
+// and one an editor saved always carries its own. Exported for the tests,
+// which build and read documents with it.
 let schemaHolder = null;
-const getSchemaHolder = () => {
+export const getSchemaHolder = () => {
     if (!schemaHolder) {
         // eslint-disable-next-line no-unused-vars
         const { audio, video, ...blockSpecs } = defaultBlockSpecs;
         schemaHolder = BlockNoteEditor.create({
             schema: BlockNoteSchema.create({
-                blockSpecs: { ...blockSpecs, codeBlock: createCodeBlockSpec({}) },
+                blockSpecs: { ...blockSpecs, codeBlock: createCodeBlockSpec({}), alert: alertBlockSpec() },
                 inlineContentSpecs: { ...defaultInlineContentSpecs, ...inlineChipSpecs() },
             }),
         });
