@@ -519,3 +519,85 @@ test("an older alert is diff-deleted and diff-updated in a live doc, comment thr
     assert.deepEqual(rawAlertAttrs(doc), [{ textAlignment: "center", textColor: "default", type: "error" }]);
     assert.equal(doc.getMap("threads").size, 1, "threads must survive the alert being rewritten");
 });
+
+// What BlockNote's version decides about the Yjs structure this server writes
+// (MIP-1010, BlockNote 0.57). Found by running every stored document of the
+// production workspace through `applyBlocksToDoc` on 0.49 and on 0.57: all of them
+// applied on both, and the structure written differed in exactly these two ways.
+
+test("inline code combined with bold or italic is written and reads back as stored", () => {
+    // BlockNote 0.57's EDITORS refuse this combination when they are handed block JSON
+    // ("Invalid collection of marks for node text: bold,code"), and the web client
+    // keeps its own schema permissive about it. This server must keep accepting it:
+    // it is what an agent's `**\`name\`**` becomes, and 310 stored bodies carry it.
+    // If a later BlockNote makes this path strict, this fails here, not in a push.
+    const doc = new Y.Doc();
+    const body = [
+        paragraph("p-bold-code", [text("name", { bold: true, code: true }), text(" and "), text("x", { italic: true, code: true })]),
+    ];
+
+    applyBlocksToDoc(doc, body);
+
+    assert.deepEqual(readBlocks(doc)[0].content, body[0].content);
+});
+
+test("a link is written with only its href: BlockNote 0.50 no longer stores rel and target", () => {
+    const doc = new Y.Doc();
+    const link = { type: "link", href: "https://example.org/x", content: [text("a link")] };
+
+    applyBlocksToDoc(doc, [paragraph("p-link", [link])]);
+
+    const xml = doc.getXmlFragment(FRAGMENT).toString();
+    assert.match(xml, /<link href="https:\/\/example\.org\/x">/);
+    assert.doesNotMatch(xml, /rel=|target=/);
+});
+
+test("a document written by 0.49, whose links carry rel and target, is updated in place and keeps its threads", () => {
+    // Every document in production was written by an editor that stored them. An update
+    // rewrites those marks to the new shape (a formatting change on the link text only).
+    const doc = new Y.Doc();
+    const link = { type: "link", href: "https://example.org/x", content: [text("a link")] };
+    const body = [paragraph("p-link", [text("see "), link]), paragraph("p-keep", [text("untouched")])];
+    applyBlocksToDoc(doc, body);
+    const linkedRun = () => {
+        const runs = [];
+        const walk = (node) => {
+            if (node instanceof Y.XmlText) runs.push(node);
+            else node.toArray().forEach(walk);
+        };
+        doc.getXmlFragment(FRAGMENT).toArray().forEach(walk);
+        return runs.find((run) => run.toString().includes("<link"));
+    };
+    const legacy = { href: "https://example.org/x", target: "_blank", rel: "noopener noreferrer nofollow" };
+    linkedRun().format("see ".length, "a link".length, { link: legacy });
+    doc.getMap("threads").set("t1", new Y.Map([["id", "t1"]]));
+    assert.match(linkedRun().toString(), /rel="noopener noreferrer nofollow"/, "the setup wrote a legacy link");
+
+    applyBlocksToDoc(doc, body);
+
+    assert.doesNotMatch(linkedRun().toString(), /rel=|target=/);
+    assert.deepEqual(
+        readBlocks(doc).map((block) => block.content),
+        body.map((block) => block.content)
+    );
+    assert.equal(doc.getMap("threads").size, 1, "comment threads survive an update of a legacy document");
+});
+
+test("a code block is written as plain text: a styled character in the body is not stored in it", () => {
+    // BlockNote 0.52 made code blocks plain text. An older body could carry a text
+    // color inside one (pasted from an editor); written back it must not.
+    const doc = new Y.Doc();
+    const code = {
+        id: "c1",
+        type: "codeBlock",
+        props: { language: "javascript" },
+        content: [text("const a", {}), text("=", { textColor: "rgb(225, 228, 232)" }), text(" 1;", {})],
+        children: [],
+    };
+
+    applyBlocksToDoc(doc, [code]);
+
+    const xml = doc.getXmlFragment(FRAGMENT).toString();
+    assert.doesNotMatch(xml, /textColor/);
+    assert.deepEqual(readBlocks(doc)[0].content, [text("const a= 1;")]);
+});
