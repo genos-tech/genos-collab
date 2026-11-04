@@ -6,6 +6,9 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Hocuspocus } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
 import { BlockNoteEditor, defaultStyleSpecs } from "@blocknote/core";
@@ -20,6 +23,7 @@ import {
     handleReplaceBlocks,
 } from "./bodyReplace.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = "test-collab-internal-secret";
 const FRAGMENT = "document-store";
 const DOC = "task-body:16";
@@ -383,17 +387,20 @@ const sameBytes = (a, b) => Buffer.from(a).equals(Buffer.from(b));
 
 test("the schema declares exactly the editors' blocks, chips and styles", () => {
     // A tripwire: adding a type here (or in the editors) has to be deliberate.
-    // The editors' defaults minus audio / video, plus the `alert` block.
+    // The editors' defaults minus audio / video, plus the `alert` block and the free
+    // math and diagram blocks (MIP-1022).
     const { blockSchema, inlineContentSchema, styleSchema } = collabEditor.schema;
     assert.deepEqual(Object.keys(blockSchema).sort(), [
         "alert",
         "bulletListItem",
         "checkListItem",
         "codeBlock",
+        "diagram",
         "divider",
         "file",
         "heading",
         "image",
+        "mathBlock",
         "numberedListItem",
         "paragraph",
         "quote",
@@ -407,6 +414,7 @@ test("the schema declares exactly the editors' blocks, chips and styles", () => 
         "hashProject",
         "hashTask",
         "link",
+        "math",
         "mention",
         "mentionGroup",
         "text",
@@ -600,4 +608,102 @@ test("a code block is written as plain text: a styled character in the body is n
     const xml = doc.getXmlFragment(FRAGMENT).toString();
     assert.doesNotMatch(xml, /textColor/);
     assert.deepEqual(readBlocks(doc)[0].content, [text("const a= 1;")]);
+});
+
+// ---------------------------------------------------------------------------
+// The free math and diagram blocks (MIP-1022). The oracle is NOT this schema
+// agreeing with itself: `math_diagram_shapes.json` holds the block JSON and the
+// Yjs XML that a real editor with `@blocknote/math-block` and
+// `@blocknote/diagram-block` 0.57.0 produced for each shape, so a block this
+// server writes must be byte-for-byte what the browser editor reads.
+// ---------------------------------------------------------------------------
+
+const SHAPES = JSON.parse(readFileSync(path.join(__dirname, "math_diagram_shapes.json"), "utf8"));
+
+test("the fixture holds every shape, none of them an error", () => {
+    assert.deepEqual(Object.keys(SHAPES).sort(), [
+        "codeMath",
+        "codeMermaid",
+        "diagram",
+        "diagramEmpty",
+        "inlineMath",
+        "mathBlock",
+        "mathBlockEmpty",
+        "mathBlockMultiline",
+        "mathInList",
+        "tableAdvanced",
+        "tablePlain",
+    ]);
+    for (const [name, shape] of Object.entries(SHAPES)) assert.ok(shape.xml, `${name} was recorded from a real editor`);
+});
+
+for (const [name, shape] of Object.entries(SHAPES)) {
+    test(`${name}: written as the Yjs XML a real editor writes, and read back as the same blocks`, () => {
+        const doc = new Y.Doc();
+
+        applyBlocksToDoc(doc, shape.blocks);
+
+        assert.equal(doc.getXmlFragment(FRAGMENT).toString(), shape.xml);
+        assert.deepEqual(readBlocks(doc), shape.blocks);
+    });
+}
+
+test("a math or diagram block keeps its source when it is the only thing that changes, threads kept", () => {
+    const { blocks } = SHAPES.mathInList;
+    const doc = new Y.Doc();
+    applyBlocksToDoc(doc, [paragraph("p-first", [text("before")]), ...blocks]);
+    doc.getMap("threads").set("t1", new Y.Map([["id", "t1"]]));
+
+    // Edit only the diagram's source (the second child of the list item).
+    const edited = JSON.parse(JSON.stringify(blocks));
+    edited[0].children[1].content = [text("graph LR; A-->C")];
+    applyBlocksToDoc(doc, [paragraph("p-first", [text("before")]), ...edited]);
+
+    const read = readBlocks(doc);
+    assert.equal(read[0].id, "p-first");
+    assert.equal(read[1].children[0].content[0].text, "a^2", "the untouched math block is kept");
+    assert.equal(read[1].children[1].content[0].text, "graph LR; A-->C");
+    assert.equal(doc.getMap("threads").size, 1, "comment threads survive");
+});
+
+test("a body with math, inline math and a diagram converts and round-trips through the endpoint", async () => {
+    const name = "my-note:77";
+    seedEditorDoc(name, [paragraph("p-old", [text("old body")])]);
+    const body = [
+        ...SHAPES.mathBlock.blocks,
+        ...SHAPES.inlineMath.blocks,
+        ...SHAPES.diagram.blocks,
+        ...SHAPES.codeMermaid.blocks,
+    ];
+
+    const res = await post({ documentName: name, blocks: body });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(readBlocks(persisted(name)), body);
+});
+
+test("a code block fenced mermaid or math stays a code block here: only the editors decide what it becomes", () => {
+    const doc = new Y.Doc();
+    applyBlocksToDoc(doc, [...SHAPES.codeMermaid.blocks, ...SHAPES.codeMath.blocks]);
+    assert.deepEqual(
+        readBlocks(doc).map((b) => [b.type, b.props.language]),
+        [
+            ["codeBlock", "mermaid"],
+            ["codeBlock", "math"],
+        ]
+    );
+});
+
+test("the math and diagram blocks hold plain text: a styled run in their source is not stored", () => {
+    const doc = new Y.Doc();
+    const styled = [text("x", { bold: true }), text("^2", {})];
+    applyBlocksToDoc(doc, [
+        { id: "m1", type: "mathBlock", props: {}, content: styled, children: [] },
+        { id: "d1", type: "diagram", props: {}, content: styled, children: [] },
+    ]);
+    assert.doesNotMatch(doc.getXmlFragment(FRAGMENT).toString(), /<bold/);
+    assert.deepEqual(
+        readBlocks(doc).map((b) => b.content),
+        [[text("x^2")], [text("x^2")]]
+    );
 });

@@ -26,7 +26,8 @@
 //
 // The schema is what the collaborative editors register: the default blocks
 // (minus audio / video, which the editors drop), the code block, the
-// frontend's inline chips and its `alert` block. It has to cover everything
+// frontend's inline chips, its `alert` block and the free `@blocknote/math-block`
+// and `@blocknote/diagram-block` types (`mathBlock`, `diagram`, inline `math`). It has to cover everything
 // an editor can SAVE, not only what genos-api's own `markdown_to_blocks`
 // writes (paragraph / heading / lists / quote / codeBlock / divider / table,
 // plus `@` / `#` chips since MIP-708): api also pushes a stored body that an
@@ -141,6 +142,43 @@ const alertBlockSpec = createBlockSpec(
     }
 );
 
+// The math and diagram blocks and the inline math node of the editors
+// (genos-frontend, `@blocknote/math-block` and `@blocknote/diagram-block`
+// 0.57.0, both free / MPL): `mathBlock` and `diagram` are blocks whose content
+// is PLAIN text (like a code block: text only, no marks), no props; inline
+// `math` is the same, inline. The packages are React components this repo does
+// not depend on, so only what conversion reads is mirrored: the type name, the
+// props (none), the content kind and the node flags (`code`, `defining`,
+// `isolating`), checked against the Yjs XML a real editor writes
+// (`math_diagram_shapes.json`). Without them, an API body holding one
+// throws in `blocksToYXmlFragment`, as an `alert` did before it was declared.
+const plainBlockSpec = (type, meta) =>
+    createBlockSpec(
+        { type, propSchema: {}, content: "plain" },
+        {
+            meta,
+            render: () => {
+                const dom = document.createElement("div");
+                return { dom, contentDOM: dom };
+            },
+        }
+    );
+const BLOCK_META = { code: true, defining: true, isolating: false };
+// `createBlockSpec` returns a factory; called once in the schema below, like `alertBlockSpec`.
+const mathBlockSpec = plainBlockSpec("mathBlock", BLOCK_META);
+const diagramBlockSpec = plainBlockSpec("diagram", BLOCK_META);
+const inlineMathSpec = () =>
+    createInlineContentSpec(
+        { type: "math", propSchema: {}, content: "plain" },
+        {
+            meta: { code: true },
+            render: () => {
+                const dom = document.createElement("span");
+                return { dom, contentDOM: dom };
+            },
+        }
+    );
+
 // Schema holder only — never mounted. Mirrors the collaborative editors'
 // schema (see the header); codeBlock gets the same spec so a fenced block's
 // `language` prop round-trips. The editors build theirs from `codeBlockOptions`
@@ -155,8 +193,14 @@ export const getSchemaHolder = () => {
         const { audio, video, ...blockSpecs } = defaultBlockSpecs;
         schemaHolder = BlockNoteEditor.create({
             schema: BlockNoteSchema.create({
-                blockSpecs: { ...blockSpecs, codeBlock: createCodeBlockSpec({}), alert: alertBlockSpec() },
-                inlineContentSpecs: { ...defaultInlineContentSpecs, ...inlineChipSpecs() },
+                blockSpecs: {
+                    ...blockSpecs,
+                    codeBlock: createCodeBlockSpec({}),
+                    alert: alertBlockSpec(),
+                    mathBlock: mathBlockSpec(),
+                    diagram: diagramBlockSpec(),
+                },
+                inlineContentSpecs: { ...defaultInlineContentSpecs, ...inlineChipSpecs(), math: inlineMathSpec() },
             }),
         });
     }

@@ -1,0 +1,401 @@
+{
+ "mathBlock": {
+  "blocks": [
+   {
+    "id": "e35297a3-5643-45c6-9942-6b0cd819f96a",
+    "type": "mathBlock",
+    "props": {},
+    "content": [
+     {
+      "type": "text",
+      "text": "x^2 + y^2 = z^2",
+      "styles": {}
+     }
+    ],
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"e35297a3-5643-45c6-9942-6b0cd819f96a\"><mathblock>x^2 + y^2 = z^2</mathblock></blockcontainer></blockgroup>"
+ },
+ "mathBlockMultiline": {
+  "blocks": [
+   {
+    "id": "5205ba22-9e59-49fb-8d11-91610c5d95b7",
+    "type": "mathBlock",
+    "props": {},
+    "content": [
+     {
+      "type": "text",
+      "text": "a = b\\\\\nc = d",
+      "styles": {}
+     }
+    ],
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"5205ba22-9e59-49fb-8d11-91610c5d95b7\"><mathblock>a = b\\\\\nc = d</mathblock></blockcontainer></blockgroup>"
+ },
+ "mathBlockEmpty": {
+  "blocks": [
+   {
+    "id": "72d07786-5e6e-4656-8af9-92fdfa2d6ad5",
+    "type": "mathBlock",
+    "props": {},
+    "content": [],
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"72d07786-5e6e-4656-8af9-92fdfa2d6ad5\"><mathblock></mathblock></blockcontainer></blockgroup>"
+ },
+ "inlineMath": {
+  "blocks": [
+   {
+    "id": "ed9bca79-230d-477a-951b-5ef65870d8d4",
+    "type": "paragraph",
+    "props": {
+     "backgroundColor": "default",
+     "textColor": "default",
+     "textAlignment": "left"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "Energy ",
+      "styles": {}
+     },
+     {
+      "type": "math",
+      "props": {},
+      "content": "E=mc^2"
+     },
+     {
+      "type": "text",
+      "text": " ok",
+      "styles": {
+       "bold": true
+      }
+     }
+    ],
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"ed9bca79-230d-477a-951b-5ef65870d8d4\"><paragraph backgroundColor=\"default\" textAlignment=\"left\" textColor=\"default\">Energy <math>E=mc^2</math><bold> ok</bold></paragraph></blockcontainer></blockgroup>"
+ },
+ "diagram": {
+  "blocks": [
+   {
+    "id": "2b9f7fbe-c96a-484b-bb5b-0a97aeebabba",
+    "type": "diagram",
+    "props": {},
+    "content": [
+     {
+      "type": "text",
+      "text": "graph TD\n  A[Start] --> B{Ok?}\n  B -->|yes| C[Done]",
+      "styles": {}
+     }
+    ],
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"2b9f7fbe-c96a-484b-bb5b-0a97aeebabba\"><diagram>graph TD\n  A[Start] --> B{Ok?}\n  B -->|yes| C[Done]</diagram></blockcontainer></blockgroup>"
+ },
+ "diagramEmpty": {
+  "blocks": [
+   {
+    "id": "5e0d3d4a-fa64-4122-ad94-1e7b7e91ff47",
+    "type": "diagram",
+    "props": {},
+    "content": [],
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"5e0d3d4a-fa64-4122-ad94-1e7b7e91ff47\"><diagram></diagram></blockcontainer></blockgroup>"
+ },
+ "codeMermaid": {
+  "blocks": [
+   {
+    "id": "d840d3f8-af15-479a-9028-f849e57fbf44",
+    "type": "codeBlock",
+    "props": {
+     "language": "mermaid"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "graph TD\n  A-->B",
+      "styles": {}
+     }
+    ],
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"d840d3f8-af15-479a-9028-f849e57fbf44\"><codeblock language=\"mermaid\">graph TD\n  A-->B</codeblock></blockcontainer></blockgroup>"
+ },
+ "codeMath": {
+  "blocks": [
+   {
+    "id": "1f6ba996-e060-42aa-8ea9-876fb7ee06ad",
+    "type": "codeBlock",
+    "props": {
+     "language": "math"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "x^2",
+      "styles": {}
+     }
+    ],
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"1f6ba996-e060-42aa-8ea9-876fb7ee06ad\"><codeblock language=\"math\">x^2</codeblock></blockcontainer></blockgroup>"
+ },
+ "tableAdvanced": {
+  "blocks": [
+   {
+    "id": "c1af88e2-a20e-4b5a-bea4-98b26e4ebfbf",
+    "type": "table",
+    "props": {
+     "textColor": "default"
+    },
+    "content": {
+     "type": "tableContent",
+     "columnWidths": [
+      null,
+      null
+     ],
+     "headerRows": 1,
+     "headerCols": 1,
+     "rows": [
+      {
+       "cells": [
+        {
+         "type": "tableCell",
+         "content": [
+          {
+           "type": "text",
+           "text": "h1",
+           "styles": {}
+          }
+         ],
+         "props": {
+          "colspan": 2,
+          "rowspan": 1,
+          "backgroundColor": "yellow",
+          "textColor": "red",
+          "textAlignment": "left"
+         }
+        }
+       ]
+      },
+      {
+       "cells": [
+        {
+         "type": "tableCell",
+         "content": [
+          {
+           "type": "text",
+           "text": "a",
+           "styles": {}
+          }
+         ],
+         "props": {
+          "colspan": 1,
+          "rowspan": 1,
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+         }
+        },
+        {
+         "type": "tableCell",
+         "content": [
+          {
+           "type": "text",
+           "text": "b",
+           "styles": {}
+          }
+         ],
+         "props": {
+          "colspan": 1,
+          "rowspan": 1,
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+         }
+        },
+        {
+         "type": "tableCell",
+         "content": [
+          {
+           "type": "text",
+           "text": "c",
+           "styles": {}
+          }
+         ],
+         "props": {
+          "colspan": 1,
+          "rowspan": 1,
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"c1af88e2-a20e-4b5a-bea4-98b26e4ebfbf\"><table textColor=\"default\"><tablerow><tableheader backgroundColor=\"yellow\" colspan=\"2\" colwidth=\",\" rowspan=\"1\" textAlignment=\"left\" textColor=\"red\"><tableparagraph>h1</tableparagraph></tableheader></tablerow><tablerow><tableheader backgroundColor=\"default\" colspan=\"1\" rowspan=\"1\" textAlignment=\"left\" textColor=\"default\"><tableparagraph>a</tableparagraph></tableheader><tablecell backgroundColor=\"default\" colspan=\"1\" rowspan=\"1\" textAlignment=\"left\" textColor=\"default\"><tableparagraph>b</tableparagraph></tablecell><tablecell backgroundColor=\"default\" colspan=\"1\" rowspan=\"1\" textAlignment=\"left\" textColor=\"default\"><tableparagraph>c</tableparagraph></tablecell></tablerow></table></blockcontainer></blockgroup>"
+ },
+ "mathInList": {
+  "blocks": [
+   {
+    "id": "e1bade0a-a4fd-421e-b805-9b04e52cb040",
+    "type": "bulletListItem",
+    "props": {
+     "backgroundColor": "default",
+     "textColor": "default",
+     "textAlignment": "left"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "item",
+      "styles": {}
+     }
+    ],
+    "children": [
+     {
+      "id": "f7cb6691-b271-4537-bc10-f83162cffb51",
+      "type": "mathBlock",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "a^2",
+        "styles": {}
+       }
+      ],
+      "children": []
+     },
+     {
+      "id": "a2e0d183-3b5b-48f6-9272-640c73357ab8",
+      "type": "diagram",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "graph LR; A-->B",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"e1bade0a-a4fd-421e-b805-9b04e52cb040\"><bulletlistitem backgroundColor=\"default\" textAlignment=\"left\" textColor=\"default\">item</bulletlistitem><blockgroup><blockcontainer id=\"f7cb6691-b271-4537-bc10-f83162cffb51\"><mathblock>a^2</mathblock></blockcontainer><blockcontainer id=\"a2e0d183-3b5b-48f6-9272-640c73357ab8\"><diagram>graph LR; A-->B</diagram></blockcontainer></blockgroup></blockcontainer></blockgroup>"
+ },
+ "tablePlain": {
+  "blocks": [
+   {
+    "id": "94d03ef3-5f43-4a07-b6a2-4c91c1aec131",
+    "type": "table",
+    "props": {
+     "textColor": "default"
+    },
+    "content": {
+     "type": "tableContent",
+     "columnWidths": [
+      null,
+      null
+     ],
+     "rows": [
+      {
+       "cells": [
+        {
+         "type": "tableCell",
+         "content": [
+          {
+           "type": "text",
+           "text": "a",
+           "styles": {}
+          }
+         ],
+         "props": {
+          "colspan": 1,
+          "rowspan": 1,
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+         }
+        },
+        {
+         "type": "tableCell",
+         "content": [
+          {
+           "type": "text",
+           "text": "b",
+           "styles": {}
+          }
+         ],
+         "props": {
+          "colspan": 1,
+          "rowspan": 1,
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+         }
+        }
+       ]
+      },
+      {
+       "cells": [
+        {
+         "type": "tableCell",
+         "content": [
+          {
+           "type": "text",
+           "text": "c",
+           "styles": {}
+          }
+         ],
+         "props": {
+          "colspan": 1,
+          "rowspan": 1,
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+         }
+        },
+        {
+         "type": "tableCell",
+         "content": [
+          {
+           "type": "text",
+           "text": "d",
+           "styles": {}
+          }
+         ],
+         "props": {
+          "colspan": 1,
+          "rowspan": 1,
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "children": []
+   }
+  ],
+  "xml": "<blockgroup><blockcontainer id=\"94d03ef3-5f43-4a07-b6a2-4c91c1aec131\"><table textColor=\"default\"><tablerow><tablecell backgroundColor=\"default\" colspan=\"1\" rowspan=\"1\" textAlignment=\"left\" textColor=\"default\"><tableparagraph>a</tableparagraph></tablecell><tablecell backgroundColor=\"default\" colspan=\"1\" rowspan=\"1\" textAlignment=\"left\" textColor=\"default\"><tableparagraph>b</tableparagraph></tablecell></tablerow><tablerow><tablecell backgroundColor=\"default\" colspan=\"1\" rowspan=\"1\" textAlignment=\"left\" textColor=\"default\"><tableparagraph>c</tableparagraph></tablecell><tablecell backgroundColor=\"default\" colspan=\"1\" rowspan=\"1\" textAlignment=\"left\" textColor=\"default\"><tableparagraph>d</tableparagraph></tablecell></tablerow></table></blockcontainer></blockgroup>"
+ }
+}
