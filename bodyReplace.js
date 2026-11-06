@@ -217,14 +217,14 @@ export const applyBlocksToDoc = (doc, blocks) => {
     }, TRANSACTION_ORIGIN);
 };
 
-class HttpError extends Error {
+export class HttpError extends Error {
     constructor(status, message) {
         super(message);
         this.status = status;
     }
 }
 
-const verifyInternalToken = (header, secret) => {
+export const verifyInternalToken = (header, secret) => {
     const match = /^Bearer (.+)$/.exec(header || "");
     if (!match) throw new HttpError(401, "missing bearer token");
     try {
@@ -234,7 +234,7 @@ const verifyInternalToken = (header, secret) => {
     }
 };
 
-const readJson = (request) =>
+export const readJson = (request) =>
     new Promise((resolve, reject) => {
         const chunks = [];
         let size = 0;
