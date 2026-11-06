@@ -101,6 +101,17 @@ and reconnects.
    `update_task` and `update_note`; MIP-697 added the personal and task note
    prefixes, MIP-749 the chat one).
 
+6. **Server-side comment reads.** A note's comments live in the same Yjs doc
+   (the `threads` map, plus a `comment` mark on the commented text), which
+   genos-api cannot read from Postgres. `get_note` calls
+   `POST /internal/documents/read-threads` with `{documentName}`
+   ([`threadsRead.js`](threadsRead.js)) and gets every thread back: its
+   comments (author id, times, body as BlockNote blocks), resolved state and
+   anchor text (MIP-1064). It is read-only and never creates a document: an
+   open doc is read from memory, otherwise from the stored state, and a note
+   nobody has opened has no threads. Same token as `replace-blocks`; only
+   `my-note:`, `task-note:` and `chat-note:` documents can be read.
+
 ## Document naming convention
 
 Every document name is `<prefix>:<positive integer>`. **The grammar is defined
@@ -129,7 +140,7 @@ prefix; forgetting to costs availability, not confidentiality.
 | `PORT`           | `8891`             | Listen port. Railway injects this. `COLLAB_PORT` is an alias.         |
 | `JWT_SECRET`     | _required_         | **Must match the Django backend's JWT secret.** The server exits without it. |
 | `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** Plain `http://` only to a private host (`*.railway.internal`, a private IP, a compose service name): the check forwards each user's JWT. |
-| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
+| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`) and comment read (`/internal/documents/read-threads`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |
 | `PG_PORT`        | `5432`             | Postgres port.                                                        |
 | `PG_DATABASE`    | `chat_app`         | Database name.                                                        |
@@ -227,7 +238,7 @@ and a Docker build that imports each module from the image, since the
 Deleting a note or task in genos-api never reaches this table, so the Yjs
 document of a deleted note or task stays here (MIP-728 / MIP-812). genos-api
 cannot remove it (this service writes the table), and nothing tells collab
-about a delete (the only api→collab call is `replace-blocks`), so the cleanup
+about a delete (the api→collab calls are `replace-blocks` and `read-threads`, neither about a delete), so the cleanup
 is a sweep you run on demand, not an on-delete hook.
 
 ```
