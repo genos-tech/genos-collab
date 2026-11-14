@@ -66,7 +66,8 @@ const MAX_PARAGRAPHS = 50;
 // may know (the kind of credential, and a connected app's official family). Never a key's name
 // or a connection id: the whole doc goes to every reader of the note.
 const VIA_KINDS = new Set(["api_key", "oauth", "app", "agent"]);
-const VIA_APPS = new Set(["claude", "chatgpt"]);
+// The api stamps only its known families; a pattern, not a list, so a new family there is not a 400 here.
+const VIA_APP = /^[a-z0-9_-]{1,32}$/;
 
 let commentEditor = null;
 // A paragraph-only editor with the default inline content: the shape of
@@ -114,7 +115,7 @@ const cleanMetadata = (metadata) => {
         Array.isArray(via) ||
         !VIA_KINDS.has(via.kind) ||
         viaKeys.some((k) => k !== "kind" && k !== "app") ||
-        ("app" in via && !VIA_APPS.has(via.app))
+        ("app" in via && !(typeof via.app === "string" && VIA_APP.test(via.app)))
     ) {
         throw new HttpError(400, "metadata may only be {via: {kind, app?}}");
     }
