@@ -5,6 +5,7 @@ import pg from "pg";
 import { logger } from "./logger.js";
 import { REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
 import { READ_THREADS_PATH, handleReadThreads } from "./threadsRead.js";
+import { REPLY_THREAD_PATH, RESOLVE_THREAD_PATH, handleReplyThread, handleResolveThread } from "./threadsWrite.js";
 import { accessHooks } from "./access.js";
 import { isPrivateHost, pgSslConfig } from "./transport.js";
 
@@ -160,29 +161,28 @@ const server = new Hocuspocus({
     // say "handled, send nothing else".
     async onRequest({ request, response, instance }) {
         const path = (request.url || "").split("?")[0];
-        if (path !== REPLACE_BLOCKS_PATH && path !== READ_THREADS_PATH) return;
-        const { status, body } =
-            path === READ_THREADS_PATH
-                ? await handleReadThreads({
-                      request,
-                      instance,
-                      secret: COLLAB_INTERNAL_SECRET,
-                      logger,
-                      // Stored state only: reading must never create a document.
-                      loadState: async (documentName) => {
-                          const result = await pool.query(
-                              "SELECT data FROM yjs_documents WHERE document_name = $1",
-                              [documentName],
-                          );
-                          return result.rows.length > 0 ? new Uint8Array(result.rows[0].data) : null;
-                      },
-                  })
-                : await handleReplaceBlocks({
-                      request,
-                      instance,
-                      secret: COLLAB_INTERNAL_SECRET,
-                      logger,
-                  });
+        // Stored state only: reading or writing a thread must never create a document.
+        const loadState = async (documentName) => {
+            const result = await pool.query("SELECT data FROM yjs_documents WHERE document_name = $1", [
+                documentName,
+            ]);
+            return result.rows.length > 0 ? new Uint8Array(result.rows[0].data) : null;
+        };
+        const handlers = {
+            [REPLACE_BLOCKS_PATH]: handleReplaceBlocks,
+            [READ_THREADS_PATH]: handleReadThreads,
+            [REPLY_THREAD_PATH]: handleReplyThread,
+            [RESOLVE_THREAD_PATH]: handleResolveThread,
+        };
+        const handler = Object.hasOwn(handlers, path) ? handlers[path] : null;
+        if (!handler) return;
+        const { status, body } = await handler({
+            request,
+            instance,
+            loadState,
+            secret: COLLAB_INTERNAL_SECRET,
+            logger,
+        });
         response.writeHead(status, { "Content-Type": "application/json" });
         response.end(JSON.stringify(body));
         throw null;

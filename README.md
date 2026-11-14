@@ -7,7 +7,7 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 22, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, and [`transport.js`](transport.js) for which connections may be plaintext
+- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, and [`transport.js`](transport.js) for which connections may be plaintext
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
 - **AuthZ:** per-document check delegated to Django (fail-closed, default-deny); viewers are read-only, and every open connection is re-checked periodically
@@ -112,6 +112,32 @@ and reconnects.
    nobody has opened has no threads. Same token as `replace-blocks`; only
    `my-note:`, `task-note:` and `chat-note:` documents can be read.
 
+7. **Server-side comment writes: reply and resolve.** genos-api's MCP tools
+   `reply_to_note_comment` and `resolve_note_comment` call
+   `POST /internal/documents/reply-thread` with
+   `{documentName, threadId, userId, text, metadata?}` and
+   `POST /internal/documents/resolve-thread` with
+   `{documentName, threadId, userId, mayResolveAny}`
+   ([`threadsWrite.js`](threadsWrite.js), MIP-1100). Creating a thread on a
+   passage is not offered: it needs the anchor text found in the body.
+
+   The write is made by BlockNote's own `YjsThreadStore` (`addComment`,
+   `resolveThread`) on the live doc's `threads` map, inside a Hocuspocus
+   direct connection, so ids, times and fields are exactly what an editor
+   writes and an open editor gets it as a normal broadcast. A reply is plain
+   text, one paragraph per non-empty line (the editors' comment schema is
+   paragraph-only), and its only allowed `metadata` is
+   `{via: {kind, app?}}`, how it arrived, reduced to what any reader of the
+   note may know (never a key's name or a connection id: the whole doc goes to
+   every reader). Checked inside the same transaction: the thread exists and
+   is not soft-deleted; **resolving** needs the thread's author
+   (`comments[0].userId`) or `mayResolveAny` (genos-api sets it for the note's
+   owner), which is narrower than the editor, where any commenter can resolve
+   (`DefaultThreadStoreAuth.canResolveThread` is `true`); resolving a resolved
+   thread changes nothing (`alreadyResolved`). Neither endpoint creates a
+   document (a note nobody opened answers 404). Same token as `replace-blocks`;
+   only `my-note:`, `task-note:` and `chat-note:` documents.
+
 ## Document naming convention
 
 Every document name is `<prefix>:<positive integer>`. **The grammar is defined
@@ -140,7 +166,7 @@ prefix; forgetting to costs availability, not confidentiality.
 | `PORT`           | `8891`             | Listen port. Railway injects this. `COLLAB_PORT` is an alias.         |
 | `JWT_SECRET`     | _required_         | **Must match the Django backend's JWT secret.** The server exits without it. |
 | `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** Plain `http://` only to a private host (`*.railway.internal`, a private IP, a compose service name): the check forwards each user's JWT. |
-| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`) and comment read (`/internal/documents/read-threads`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
+| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`), comment read (`/internal/documents/read-threads`) and comment writes (`/internal/documents/reply-thread`, `/internal/documents/resolve-thread`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |
 | `PG_PORT`        | `5432`             | Postgres port.                                                        |
 | `PG_DATABASE`    | `chat_app`         | Database name.                                                        |
@@ -228,6 +254,7 @@ runner; [`bodyReplace.test.js`](bodyReplace.test.js) drives a real Hocuspocus
 over HTTP with an in-memory store, and [`access.test.js`](access.test.js) runs
 the real access hooks against a stub Django, with the real
 `@hocuspocus/provider` as the client — a dev dependency, never in the image;
+[`threadsWrite.test.js`](threadsWrite.test.js) checks reply and resolve against what BlockNote's own `YjsThreadStore` writes, with a connected provider as the open editor;
 [`server.test.js`](server.test.js) boots the real entry point to check its
 refusals and that it asks Postgres for TLS),
 and a Docker build that imports each module from the image, since the
@@ -238,7 +265,7 @@ and a Docker build that imports each module from the image, since the
 Deleting a note or task in genos-api never reaches this table, so the Yjs
 document of a deleted note or task stays here (MIP-728 / MIP-812). genos-api
 cannot remove it (this service writes the table), and nothing tells collab
-about a delete (the api→collab calls are `replace-blocks` and `read-threads`, neither about a delete), so the cleanup
+about a delete (the api→collab calls are `replace-blocks`, `read-threads`, `reply-thread` and `resolve-thread`, none about a delete), so the cleanup
 is a sweep you run on demand, not an on-delete hook.
 
 ```
