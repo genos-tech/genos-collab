@@ -63,6 +63,7 @@ import {
 } from "@blocknote/core";
 import { blocksToYXmlFragment } from "@blocknote/core/yjs";
 import jwt from "jsonwebtoken";
+import { normalizeCodeBlockLanguages } from "./codeBlockLanguage.js";
 
 export const REPLACE_BLOCKS_PATH = "/internal/documents/replace-blocks";
 export const INTERNAL_AUDIENCE = "genos-collab-internal";
@@ -209,9 +210,12 @@ export const getSchemaHolder = () => {
 
 /** Apply `blocks` to `doc`'s editor fragment as one diffed transaction. An
  * empty body becomes a single empty paragraph: the ProseMirror doc needs
- * at least one block (same rule as `applyNoteBodyToYjs`). */
+ * at least one block (same rule as `applyNoteBodyToYjs`). A code block's
+ * language is first set to an id the editors can render (MIP-1604): this
+ * schema accepts any, but the editors throw on one they have no
+ * highlighter for. */
 export const applyBlocksToDoc = (doc, blocks) => {
-    const replacement = Array.isArray(blocks) && blocks.length > 0 ? blocks : [{ type: "paragraph" }];
+    const replacement = Array.isArray(blocks) && blocks.length > 0 ? normalizeCodeBlockLanguages(blocks) : [{ type: "paragraph" }];
     doc.transact(() => {
         blocksToYXmlFragment(getSchemaHolder(), replacement, doc.getXmlFragment(FRAGMENT_NAME));
     }, TRANSACTION_ORIGIN);
