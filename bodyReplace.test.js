@@ -637,11 +637,23 @@ test("the fixture holds every shape, none of them an error", () => {
     for (const [name, shape] of Object.entries(SHAPES)) assert.ok(shape.xml, `${name} was recorded from a real editor`);
 });
 
-for (const [name, shape] of Object.entries(SHAPES)) {
+// `codeMath` was recorded from an editor with no language list, which keeps a ```math
+// fence as a code block of language "math". The editors that run in the browser have no
+// such id (their highlighter throws on it), so this server stores `text` there (MIP-1604).
+const asStored = (shape) =>
+    shape === SHAPES.codeMath
+        ? {
+              xml: shape.xml.replace('language="math"', 'language="text"'),
+              blocks: shape.blocks.map((b) => ({ ...b, props: { ...b.props, language: "text" } })),
+          }
+        : shape;
+
+for (const [name, recorded] of Object.entries(SHAPES)) {
     test(`${name}: written as the Yjs XML a real editor writes, and read back as the same blocks`, () => {
+        const shape = asStored(recorded);
         const doc = new Y.Doc();
 
-        applyBlocksToDoc(doc, shape.blocks);
+        applyBlocksToDoc(doc, recorded.blocks);
 
         assert.equal(doc.getXmlFragment(FRAGMENT).toString(), shape.xml);
         assert.deepEqual(readBlocks(doc), shape.blocks);
@@ -682,14 +694,14 @@ test("a body with math, inline math and a diagram converts and round-trips throu
     assert.deepEqual(readBlocks(persisted(name)), body);
 });
 
-test("a code block fenced mermaid or math stays a code block here: only the editors decide what it becomes", () => {
+test("a code block fenced mermaid stays a code block of that language, a math one is plain text (the editors have no `math` language id)", () => {
     const doc = new Y.Doc();
     applyBlocksToDoc(doc, [...SHAPES.codeMermaid.blocks, ...SHAPES.codeMath.blocks]);
     assert.deepEqual(
         readBlocks(doc).map((b) => [b.type, b.props.language]),
         [
             ["codeBlock", "mermaid"],
-            ["codeBlock", "math"],
+            ["codeBlock", "text"],
         ]
     );
 });
