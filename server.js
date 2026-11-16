@@ -113,7 +113,7 @@ try {
 const pool = new Pool({
     host: PG_HOST,
     port: parseInt(process.env.PG_PORT || "5432", 10),
-    database: process.env.PG_DATABASE || "chat_app",
+    database: process.env.PG_DATABASE || "origin",
     user: process.env.PG_USER || "postgres",
     password: PG_PASSWORD,
     ssl,

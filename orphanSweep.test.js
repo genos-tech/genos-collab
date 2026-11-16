@@ -353,6 +353,12 @@ test("API_PG_* override PG_*, which they otherwise fall back to", () => {
     assert.equal(c.host, "localhost");
 });
 
+test("the database defaults to `origin`, the name docker-compose and genos-api use", () => {
+    const env = { PG_PASSWORD: "a", PG_HOST: "localhost", PG_SSLMODE: "disable" };
+    assert.equal(poolConfig(env, { prefix: "", readOnly: true }).database, "origin");
+    assert.equal(poolConfig(env, { prefix: "API_", readOnly: true }).database, "origin");
+});
+
 test("a missing password is refused", () => {
     assert.throws(() => poolConfig({ PG_HOST: "localhost", PG_SSLMODE: "disable" }, { prefix: "", readOnly: true }), SweepAbort);
 });
