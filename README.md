@@ -169,7 +169,7 @@ prefix; forgetting to costs availability, not confidentiality.
 | `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`), comment read (`/internal/documents/read-threads`) and comment writes (`/internal/documents/reply-thread`, `/internal/documents/resolve-thread`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |
 | `PG_PORT`        | `5432`             | Postgres port.                                                        |
-| `PG_DATABASE`    | `origin`           | Database name (the one docker-compose and genos-api use).             |
+| `PG_DATABASE`    | `origin`           | Database name (the one docker-compose and genos-api use). Before MIP-1638 the default was the legacy `chat_app`: a host that relied on it must now set `PG_DATABASE=chat_app`. Railway, the GCP Terraform and docker-compose all set it explicitly. |
 | `PG_USER`        | `postgres`         | Database user.                                                        |
 | `PG_PASSWORD`    | _required_         | Database password. The server exits without it.                       |
 | `PG_SSLMODE`     | `require`          | Postgres TLS, as libpq names it: `require` (encrypted, certificate unchecked), `verify-ca`, `verify-full`, or `disable`. `disable` is allowed only to loopback or a compose service name; `prefer` / `allow` are refused because they fall back to plaintext. |

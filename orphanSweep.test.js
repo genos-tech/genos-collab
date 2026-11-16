@@ -357,6 +357,8 @@ test("the database defaults to `origin`, the name docker-compose and genos-api u
     const env = { PG_PASSWORD: "a", PG_HOST: "localhost", PG_SSLMODE: "disable" };
     assert.equal(poolConfig(env, { prefix: "", readOnly: true }).database, "origin");
     assert.equal(poolConfig(env, { prefix: "API_", readOnly: true }).database, "origin");
+    // An explicit value always wins over the default.
+    assert.equal(poolConfig({ ...env, PG_DATABASE: "chat_app" }, { prefix: "API_", readOnly: true }).database, "chat_app");
 });
 
 test("a missing password is refused", () => {
