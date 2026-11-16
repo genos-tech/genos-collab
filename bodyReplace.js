@@ -71,7 +71,7 @@ export const TRANSACTION_ORIGIN = "api-body-replace";
 
 // Same fragment name every collaborative editor binds
 // (genos-frontend `useCollaborativeBlockNote.ts`).
-const FRAGMENT_NAME = "document-store";
+export const FRAGMENT_NAME = "document-store";
 // The docs genos-api writes a body into: a task body (`update_task`,
 // MIP-694) and a personal, task or chat note (`update_note`, MIP-697,
 // MIP-749).
@@ -188,23 +188,25 @@ const inlineMathSpec = () =>
 // and one an editor saved always carries its own. Exported for the tests,
 // which build and read documents with it.
 let schemaHolder = null;
+
+/** The collaborative editors' schema (see the header). Built fresh each call: a schema belongs to one editor. */
+export const createEditorSchema = () => {
+    // eslint-disable-next-line no-unused-vars
+    const { audio, video, ...blockSpecs } = defaultBlockSpecs;
+    return BlockNoteSchema.create({
+        blockSpecs: {
+            ...blockSpecs,
+            codeBlock: createCodeBlockSpec({}),
+            alert: alertBlockSpec(),
+            mathBlock: mathBlockSpec(),
+            diagram: diagramBlockSpec(),
+        },
+        inlineContentSpecs: { ...defaultInlineContentSpecs, ...inlineChipSpecs(), math: inlineMathSpec() },
+    });
+};
+
 export const getSchemaHolder = () => {
-    if (!schemaHolder) {
-        // eslint-disable-next-line no-unused-vars
-        const { audio, video, ...blockSpecs } = defaultBlockSpecs;
-        schemaHolder = BlockNoteEditor.create({
-            schema: BlockNoteSchema.create({
-                blockSpecs: {
-                    ...blockSpecs,
-                    codeBlock: createCodeBlockSpec({}),
-                    alert: alertBlockSpec(),
-                    mathBlock: mathBlockSpec(),
-                    diagram: diagramBlockSpec(),
-                },
-                inlineContentSpecs: { ...defaultInlineContentSpecs, ...inlineChipSpecs(), math: inlineMathSpec() },
-            }),
-        });
-    }
+    if (!schemaHolder) schemaHolder = BlockNoteEditor.create({ schema: createEditorSchema() });
     return schemaHolder;
 };
 
