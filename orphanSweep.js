@@ -340,7 +340,7 @@ export function poolConfig(env, { prefix, readOnly }) {
     return {
         host,
         port: parseInt(get("PORT") || "5432", 10),
-        database: get("DATABASE") || "chat_app",
+        database: get("DATABASE") || "origin",
         user: get("USER") || "postgres",
         password,
         ssl: pgSslConfig({ sslmode: get("SSLMODE"), host, rootCert: rootCert ? readFileSync(rootCert, "utf8") : undefined }),
