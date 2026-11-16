@@ -7,7 +7,7 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 22, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, and [`transport.js`](transport.js) for which connections may be plaintext
+- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, [`blockEdit.js`](blockEdit.js) for server-side block reads and edits, and [`transport.js`](transport.js) for which connections may be plaintext
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
 - **AuthZ:** per-document check delegated to Django (fail-closed, default-deny); viewers are read-only, and every open connection is re-checked periodically
@@ -137,6 +137,40 @@ and reconnects.
    thread changes nothing (`alreadyResolved`). Neither endpoint creates a
    document (a note nobody opened answers 404). Same token as `replace-blocks`;
    only `my-note:`, `task-note:` and `chat-note:` documents.
+
+8. **Server-side block edits: read and change ONE block of a note** (MIP-1646).
+   genos-api's MCP tool `edit_note_block` (and `get_note` with `include_blocks`)
+   call `POST /internal/documents/read-blocks` with `{documentName}` and
+   `POST /internal/documents/edit-block` with
+   `{documentName, blockId, op, blocks?, baseBlockHash?}`
+   ([`blockEdit.js`](blockEdit.js)), `op` being `replace` (the block and its
+   children become `blocks`), `insert_after` or `delete`. It runs HERE, on the
+   live doc, because the editor autosaves a note's `body` to genos-api only
+   after a pause: a splice made on the API's copy and pushed back whole could
+   undo words typed seconds ago in other blocks.
+
+   The edit is **surgical**: only the target `blockContainer` is removed and/or
+   inserted in the live Yjs tree, in one transaction. Every other block keeps
+   its Yjs nodes and everything on them (comment anchors included), and open
+   editors get an ordinary update. A replaced block's first new block keeps its
+   id, so a link to the block still opens it. A caller-supplied block id is
+   dropped (ids are BlockNote's to assign). Refused with nothing written: no
+   such block (404 `block not found`), `baseBlockHash` no longer names the block
+   as it is now (409), bad `op` or a block the schema cannot hold, tried on a
+   scratch doc first (400). A document nobody opened answers 404
+   `document not found`, and nothing is created: genos-api then edits its
+   stored body, which is the truth for such a note.
+
+   **Never read the live doc with `yXmlFragmentToBlocks`.** y-prosemirror
+   DELETES from the Yjs doc any text it cannot map onto the schema it is given.
+   Read with the headless schema (which has no `comment` mark), it wiped the
+   commented text from the live doc (measured). `readDocBlocks` therefore reads
+   a COPY of the doc, through a reader editor that has `CommentMark`, so a
+   commented block still reads in full and a mark a newer editor adds costs the
+   copy, never the live doc. `read-blocks` answers every block (children too,
+   in document order) with `id`, `type`, `depth`, `parentId`, `text`, `hash` and
+   `hasChildren`, or `exists: false` for a note nobody opened. Same token as
+   `replace-blocks`; only `my-note:`, `task-note:` and `chat-note:` documents.
 
 ## Document naming convention
 
