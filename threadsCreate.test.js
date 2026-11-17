@@ -24,7 +24,7 @@ import * as Y from "yjs";
 import { FRAGMENT_NAME, INTERNAL_AUDIENCE, createEditorSchema } from "./bodyReplace.js";
 import { getReaderHolder, readDocBlocks } from "./blockEdit.js";
 import { readThreads } from "./threadsRead.js";
-import { CREATE_THREAD_PATH, commentMarkAttributes, createThread, handleCreateThread } from "./threadsCreate.js";
+import { CREATE_THREAD_PATH, commentMarkAttributes, createThread, handleCreateThread, seedIfEmpty } from "./threadsCreate.js";
 
 const SECRET = "test-collab-internal-secret";
 const quiet = { info() {}, warn() {}, error() {} };
@@ -478,4 +478,141 @@ test("repeats are counted without overlapping, so 'aa' in 'aaaa' is two places, 
         at += part.insert.length;
     }
     assert.deepEqual(marked, [[2, 4]], "the second pair, characters 2-3");
+});
+
+// ---- a note nobody opened (MIP-1670) -----------------------------------------------------------------
+
+// The stored body of a note nobody has opened: blocks as genos-api keeps them, ids included (it sends the ids it
+// showed the caller, derived ones for a block the body stored without).
+const SEED = [
+    { id: "s-intro", type: "heading", props: { level: 2 }, content: [text("Findings")], children: [] },
+    { id: "s-one", type: "paragraph", content: [text("The result held in every run.")], children: [] },
+    { id: "s-list", type: "bulletListItem", content: [text("first item")], children: [{ id: "s-kid", type: "bulletListItem", content: [text("nested item")], children: [] }] },
+    { id: "s-dup-a", type: "paragraph", content: [text("a repeated sentence")], children: [] },
+    { id: "s-dup-b", type: "paragraph", content: [text("a repeated sentence")], children: [] },
+];
+let cold = 0;
+const coldName = () => `my-note:${9000 + ++cold}`;
+const seeded = (name, extra = {}) => create({ documentName: name, ...good, anchorText: "held in every run", seedBlocks: SEED, ...extra });
+const nothingCreated = (name) => {
+    assert.equal(stored.has(name), false, "no document row was written");
+    assert.equal(server.documents.has(name), false, "no document is live");
+};
+
+test("a note nobody opened gets its document made from the stored body, with the thread and mark in one go", async () => {
+    const name = coldName();
+    const res = await seeded(name);
+    assert.equal(res.status, 200);
+    const out = await res.json();
+    assert.equal(out.ok, true);
+    assert.equal(out.seeded, true);
+    assert.equal(out.blockId, "s-one", "the block keeps the id it was sent with");
+
+    const doc = reload(name);
+    const blocks = readDocBlocks(doc);
+    assert.deepEqual(
+        blocks.map((b) => b.id),
+        ["s-intro", "s-one", "s-list", "s-dup-a", "s-dup-b"],
+        "the ids genos-api showed the caller are the document's ids",
+    );
+    assert.equal(blocks[2].children[0].id, "s-kid");
+    assert.equal(marksSeenByTheEditor(doc).get(out.threadId), "held in every run");
+    assert.equal(readThreads(doc).length, 1);
+});
+
+test("the document made from a stored body reads back as that body", async () => {
+    const name = coldName();
+    await seeded(name);
+    const blocks = readDocBlocks(reload(name));
+    const plain = (b) => ({ type: b.type, text: JSON.stringify(b.content), kids: (b.children || []).length });
+    const expected = readDocBlocks(blocksToYDoc(editor, SEED, FRAGMENT_NAME));
+    assert.deepEqual(blocks.map(plain), expected.map(plain));
+});
+
+test("a person who opens the note afterwards finds the body once, not twice", async () => {
+    const name = coldName();
+    await seeded(name);
+    const doc = new Y.Doc();
+    const socket = new HocuspocusProviderWebsocket({ url: `ws://127.0.0.1:${server.address.port}`, WebSocketPolyfill: WebSocket });
+    const provider = new HocuspocusProvider({ websocketProvider: socket, name, document: doc });
+    try {
+        const deadline = Date.now() + 5000;
+        while (!provider.isSynced) {
+            if (Date.now() > deadline) throw new Error("timed out waiting for sync");
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.deepEqual(readDocBlocks(doc).map((b) => b.id), ["s-intro", "s-one", "s-list", "s-dup-a", "s-dup-b"]);
+    } finally {
+        provider.destroy();
+        socket.destroy();
+    }
+});
+
+test("every refusal on a note nobody opened leaves NO document behind", async () => {
+    const cases = [
+        ["a passage that is not there", { anchorText: "no such passage" }, 404, "anchor_not_found"],
+        ["a passage found twice", { anchorText: "a repeated sentence" }, 409, "anchor_ambiguous"],
+        ["an unknown block", { blockId: "no-such-block" }, 404, "block_not_found"],
+        ["an occurrence past the last", { occurrence: 3 }, 400, "occurrence_out_of_range"],
+    ];
+    for (const [label, extra, status, code] of cases) {
+        const name = coldName();
+        const res = await seeded(name, extra);
+        assert.equal(res.status, status, label);
+        assert.equal((await res.json()).code, code, label);
+        nothingCreated(name);
+    }
+});
+
+test("a stored body the editor's schema cannot hold is a 400 and creates nothing", async () => {
+    const name = coldName();
+    const res = await seeded(name, { seedBlocks: [{ id: "x", type: "noSuchBlockType", content: "x" }] });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).code, "seed_invalid");
+    nothingCreated(name);
+});
+
+test("blockId narrows the search on a seeded document by the ids that were sent", async () => {
+    const name = coldName();
+    const out = await (await seeded(name, { anchorText: "a repeated sentence", blockId: "s-dup-b" })).json();
+    assert.equal(out.blockId, "s-dup-b");
+    assert.equal(marksSeenByTheEditor(reload(name)).get(out.threadId), "a repeated sentence");
+});
+
+test("without a body to make it from, a note nobody opened is still refused", async () => {
+    for (const seedBlocks of [undefined, null, []]) {
+        const name = coldName();
+        const res = await create({ documentName: name, ...good, seedBlocks });
+        assert.equal(res.status, 404);
+        assert.equal((await res.json()).code, "no_document");
+        nothingCreated(name);
+    }
+});
+
+test("a document that already exists is never seeded again", async () => {
+    const name = noteWith(BODY);
+    const before = readDocBlocks(reload(name));
+    const res = await create({ documentName: name, ...good, seedBlocks: SEED });
+    assert.equal(res.status, 200);
+    const out = await res.json();
+    assert.equal(out.seeded, false);
+    assert.deepEqual(readDocBlocks(reload(name)), before, "the body in the document is untouched");
+});
+
+test("seeding only happens into an EMPTY document: one that already has content is left alone", () => {
+    const empty = new Y.Doc();
+    assert.equal(seedIfEmpty(empty, SEED), true);
+    assert.equal(readDocBlocks(empty).length, 5);
+    const once = readDocBlocks(empty);
+    assert.equal(seedIfEmpty(empty, SEED), false, "a second seed would double the body");
+    assert.deepEqual(readDocBlocks(empty), once);
+});
+
+test("malformed seedBlocks are 400 and create nothing", async () => {
+    for (const seedBlocks of ["x", { a: 1 }, [1], [null], [[]], new Array(5001).fill({ type: "paragraph" })]) {
+        const name = coldName();
+        const res = await create({ documentName: name, ...good, seedBlocks });
+        assert.equal(res.status, 400, JSON.stringify(seedBlocks).slice(0, 30));
+        nothingCreated(name);
+    }
 });

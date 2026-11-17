@@ -31,12 +31,21 @@
 //     that picks one (`anchor_ambiguous`, with how many and where);
 //   - `blockId` names no block (`block_not_found`) or `occurrence` is past the last match.
 //
-// Never creates a document; same token, audience and 503 / 405 rules as the other internal
-// endpoints (see `bodyReplace.js`).
+// **A note nobody opened has no document** (`no_document`, 404; none is created) UNLESS the request carries
+// `seedBlocks`, the note's stored body (MIP-1670). Then the document is made from that body, by the same
+// `applyBlocksToDoc` the body push uses, and the thread and its mark are written in the SAME transaction,
+// exactly what a person opening the note and commenting would have produced. Everything that can refuse
+// (the body not fitting the editor's schema, the anchor missing or ambiguous, the block or occurrence) is
+// checked FIRST on a scratch document, so a refusal still creates nothing. The document is seeded only if it
+// is still empty when the write runs: if a person opened the note in between and their editor seeded it,
+// that body is left alone (a body seeded twice appears twice, MIP-921). The blocks keep the ids they are
+// sent with, which is why genos-api sends the ids it showed the caller (MIP-1672).
+//
+// Same token, audience and 503 / 405 rules as the other internal endpoints (see `bodyReplace.js`).
 
 import * as Y from "yjs";
 import { updateYFragment } from "y-prosemirror";
-import { FRAGMENT_NAME, HttpError, INTERNAL_AUDIENCE, readJson, verifyInternalToken } from "./bodyReplace.js";
+import { FRAGMENT_NAME, HttpError, INTERNAL_AUDIENCE, applyBlocksToDoc, readJson, verifyInternalToken } from "./bodyReplace.js";
 import { getReaderHolder } from "./blockEdit.js";
 import { cleanMetadata, commentBodyFromText, documentExists, newStore, respond, run } from "./threadsWrite.js";
 
@@ -50,6 +59,9 @@ const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const THREADS_ROOT = "threads";
 const MAX_ANCHOR_CHARS = 500;
 const MAX_OCCURRENCE = 1000;
+// A stored note body, not a page of text: bounded so one request cannot ask for an arbitrarily large document
+// (the whole request is capped at 2 MiB too, `readJson`).
+const MAX_SEED_BLOCKS = 5000;
 // How many block ids an "ambiguous" answer lists: enough to pick one, not a dump of the note.
 const MAX_LISTED_BLOCKS = 10;
 const BLOCK_CONTAINER = "blockContainer";
@@ -205,7 +217,7 @@ const requestFields = async (request, secret) => {
     if (request.method !== "POST") throw new HttpError(405, "POST only");
     verifyInternalToken(request.headers.authorization, secret);
     const payload = (await readJson(request)) || {};
-    const { documentName, userId, anchorText, blockId, occurrence } = payload;
+    const { documentName, userId, anchorText, blockId, occurrence, seedBlocks } = payload;
     if (typeof documentName !== "string" || !ALLOWED_DOCUMENT.test(documentName)) {
         throw new HttpError(400, "documentName must be my-note:, task-note: or chat-note:<id>");
     }
@@ -216,14 +228,27 @@ const requestFields = async (request, secret) => {
     if (occurrence != null && (!Number.isInteger(occurrence) || occurrence < 1 || occurrence > MAX_OCCURRENCE)) {
         throw new HttpError(400, `occurrence must be a whole number from 1 to ${MAX_OCCURRENCE}`);
     }
-    return { payload, documentName, userId, anchorText, blockId: blockId ?? null, occurrence: occurrence ?? null };
+    if (seedBlocks != null) {
+        if (!Array.isArray(seedBlocks) || seedBlocks.length > MAX_SEED_BLOCKS || seedBlocks.some((b) => !b || typeof b !== "object" || Array.isArray(b))) {
+            throw new HttpError(400, `seedBlocks must be a list of at most ${MAX_SEED_BLOCKS} blocks`);
+        }
+    }
+    return {
+        payload,
+        documentName,
+        userId,
+        anchorText,
+        blockId: blockId ?? null,
+        occurrence: occurrence ?? null,
+        seedBlocks: Array.isArray(seedBlocks) && seedBlocks.length > 0 ? seedBlocks : null,
+    };
 };
 
 /**
- * Open a thread on `anchorText`. Returns `{ ok, threadId, commentId, blockId, occurrence, matches }` or
- * throws (nothing written). All the checks come first; the two writes are one Yjs transaction.
+ * Where the thread would go: `{ chosen, matches }`, or a refusal (nothing is written here, so it is also how a
+ * request is checked against a scratch document before a real one is created).
  */
-export const createThread = (doc, { userId, body, metadata, anchorText, blockId, occurrence }) => {
+export const locateAnchor = (doc, { anchorText, blockId, occurrence }) => {
     const { matches, blockedBlocks } = findAnchor(doc, anchorText, blockId);
     if (matches.length === 0) {
         throw new CreateRefused(404, "anchor_not_found", "anchor text not found", { blockedBlocks });
@@ -241,7 +266,25 @@ export const createThread = (doc, { userId, body, metadata, anchorText, blockId,
             matches: matches.length,
         });
     }
-    const chosen = matches[(occurrence ?? 1) - 1];
+    return { chosen: matches[(occurrence ?? 1) - 1], matches };
+};
+
+/**
+ * Seed an EMPTY document from a stored body; false (and nothing done) when it already has content, which means
+ * a person's editor got there first and its copy is the one to keep.
+ */
+export const seedIfEmpty = (doc, blocks) => {
+    if (doc.getXmlFragment(FRAGMENT_NAME).length > 0) return false;
+    applyBlocksToDoc(doc, blocks);
+    return true;
+};
+
+/**
+ * Open a thread on `anchorText`. Returns `{ ok, threadId, commentId, blockId, occurrence, matches }` or
+ * throws (nothing written). All the checks come first; the two writes are one Yjs transaction.
+ */
+export const createThread = (doc, { userId, body, metadata, anchorText, blockId, occurrence }) => {
+    const { chosen, matches } = locateAnchor(doc, { anchorText, blockId, occurrence });
     // Fails here, with nothing written, if the mark cannot be encoded.
     commentMarkAttributes("probe");
 
@@ -273,19 +316,40 @@ export const createThread = (doc, { userId, body, metadata, anchorText, blockId,
     };
 };
 
+/** Check a request against a document made from `seedBlocks` WITHOUT creating anything: the body must fit the
+ * editor's schema (a 400, nothing created) and the anchor must be found exactly once as asked. */
+const checkAgainstSeed = (seedBlocks, fields) => {
+    const scratch = new Y.Doc();
+    try {
+        try {
+            applyBlocksToDoc(scratch, seedBlocks);
+        } catch (err) {
+            throw new CreateRefused(400, "seed_invalid", `the note's body does not fit the editor's schema: ${String(err?.message || err).slice(0, 200)}`);
+        }
+        locateAnchor(scratch, fields);
+    } finally {
+        scratch.destroy();
+    }
+};
+
 /** Handle one create-thread request. Never throws; returns the HTTP status and JSON body. A 404 whose
- * `code` is `no_document` means there is no doc: a note nobody opened has no threads to add to. */
+ * `code` is `no_document` means there is no doc and no `seedBlocks` to make one from (MIP-1670). */
 export const handleCreateThread = ({ request, instance, loadState, secret, logger }) =>
     respond("create-thread", logger, async () => {
         const fields = await requestFields(request, secret);
         const body = commentBodyFromText(fields.payload.text);
         const metadata = cleanMetadata(fields.payload.metadata);
-        if (!(await documentExists(instance, loadState, fields.documentName))) {
+        const exists = await documentExists(instance, loadState, fields.documentName);
+        if (!exists && !fields.seedBlocks) {
             throw new CreateRefused(404, "no_document", "document not found");
         }
-        const result = await run(instance, fields.documentName, (doc) =>
-            createThread(doc, { ...fields, body, metadata }),
-        );
-        logger.info(`created thread doc=${fields.documentName} thread=${result.threadId} block=${result.blockId}`);
+        // No document yet but a body to make one from: every check that could refuse runs on a scratch
+        // document first, so a refusal leaves no document behind.
+        if (!exists) checkAgainstSeed(fields.seedBlocks, fields);
+        const result = await run(instance, fields.documentName, (doc) => {
+            const seeded = !exists && seedIfEmpty(doc, fields.seedBlocks);
+            return { ...createThread(doc, { ...fields, body, metadata }), seeded };
+        });
+        logger.info(`created thread doc=${fields.documentName} thread=${result.threadId} block=${result.blockId}${result.seeded ? " (document created from the stored body)" : ""}`);
         return result;
     });
