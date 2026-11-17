@@ -161,6 +161,16 @@ and reconnects.
    created). A thread whose mark could not be written is taken back in the same
    transaction. `metadata` is the same reduced `{via: {kind, app?}}`.
 
+   **A note nobody opened** answers 404 `no_document` and creates nothing, unless the request carries
+   `seedBlocks`, the note's stored body (MIP-1670: genos-api sends it only after that refusal). Then the
+   document is made from it by the same `applyBlocksToDoc` the body push uses, and the thread and mark are
+   written in the same transaction: what a person opening the note and commenting would have produced. Every
+   check that could refuse (the body not fitting the editor's schema, `seed_invalid`, the anchor, the block, the
+   occurrence) runs FIRST on a scratch document, so a refusal creates no document. Seeding happens only if the
+   document is still empty when the write runs, so a person's editor that got there first keeps its copy (a body
+   seeded twice appears twice, MIP-921), and the blocks keep the ids they are sent with (genos-api sends the ids
+   it showed the caller, MIP-1672). The answer says `seeded: true` when it made the document.
+
 8. **Server-side block edits: read and change ONE block of a note** (MIP-1646).
    genos-api's MCP tool `edit_note_block` (and `get_note` with `include_blocks`)
    call `POST /internal/documents/read-blocks` with `{documentName}` and
