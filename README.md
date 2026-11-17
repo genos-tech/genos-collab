@@ -118,8 +118,8 @@ and reconnects.
    `{documentName, threadId, userId, text, metadata?}` and
    `POST /internal/documents/resolve-thread` with
    `{documentName, threadId, userId, mayResolveAny}`
-   ([`threadsWrite.js`](threadsWrite.js), MIP-1100). Creating a thread on a
-   passage is not offered: it needs the anchor text found in the body.
+   ([`threadsWrite.js`](threadsWrite.js), MIP-1100). Starting a thread on a
+   passage is `create-thread`, described after this.
 
    The write is made by BlockNote's own `YjsThreadStore` (`addComment`,
    `resolveThread`) on the live doc's `threads` map, inside a Hocuspocus
@@ -137,6 +137,29 @@ and reconnects.
    thread changes nothing (`alreadyResolved`). Neither endpoint creates a
    document (a note nobody opened answers 404). Same token as `replace-blocks`;
    only `my-note:`, `task-note:` and `chat-note:` documents.
+
+   **Starting a thread** (`POST /internal/documents/create-thread`, MIP-1644,
+   [`threadsCreate.js`](threadsCreate.js)) takes
+   `{documentName, userId, text, anchorText, blockId?, occurrence?, metadata?}`
+   and makes TWO writes in one Yjs transaction: the thread, by BlockNote's own
+   `YjsThreadStore.createThread` (the call the editor's composer makes), and a
+   `comment` mark on the anchor text. The mark is not hand-built: a scratch
+   ProseMirror node carrying it goes through y-prosemirror's `updateYFragment`
+   (what the editor's sync plugin writes with) and the attribute it produces
+   (`comment--<hash>`: the comment mark may overlap, so y-prosemirror keys it
+   with a hash of the mark) is put on the live text with `XmlText.format`. The
+   hash function is not exported by y-prosemirror and is never reimplemented.
+   Nothing else in the body changes, and the anchor is found by walking the live
+   doc read-only, never with `yXmlFragmentToBlocks` (see `edit-block` below for
+   why). The anchor is plain text, matched exactly (case and spacing, repeats
+   counted without overlapping) inside ONE run of ONE block's own text, so a
+   mention or other chip splits it, and nested blocks are their own. It is
+   refused, writing nothing, with a `code`: `anchor_not_found` (also when it is
+   only in a code, math or diagram block, whose schema allows no `comment` mark;
+   `blockedBlocks` says so), `anchor_ambiguous` (409: `matches`, `blockIds`),
+   `block_not_found`, `occurrence_out_of_range`, `no_document` (404; none is
+   created). A thread whose mark could not be written is taken back in the same
+   transaction. `metadata` is the same reduced `{via: {kind, app?}}`.
 
 8. **Server-side block edits: read and change ONE block of a note** (MIP-1646).
    genos-api's MCP tool `edit_note_block` (and `get_note` with `include_blocks`)
@@ -200,7 +223,7 @@ prefix; forgetting to costs availability, not confidentiality.
 | `PORT`           | `8891`             | Listen port. Railway injects this. `COLLAB_PORT` is an alias.         |
 | `JWT_SECRET`     | _required_         | **Must match the Django backend's JWT secret.** The server exits without it. |
 | `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** Plain `http://` only to a private host (`*.railway.internal`, a private IP, a compose service name): the check forwards each user's JWT. |
-| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`), comment read (`/internal/documents/read-threads`) and comment writes (`/internal/documents/reply-thread`, `/internal/documents/resolve-thread`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
+| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`), comment read (`/internal/documents/read-threads`) and comment writes (`/internal/documents/create-thread`, `/internal/documents/reply-thread`, `/internal/documents/resolve-thread`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |
 | `PG_PORT`        | `5432`             | Postgres port.                                                        |
 | `PG_DATABASE`    | `origin`           | Database name (the one docker-compose and genos-api use). Before MIP-1638 the default was the legacy `chat_app`: a host that relied on it must now set `PG_DATABASE=chat_app`. Railway, the GCP Terraform and docker-compose all set it explicitly. |
@@ -299,7 +322,7 @@ and a Docker build that imports each module from the image, since the
 Deleting a note or task in genos-api never reaches this table, so the Yjs
 document of a deleted note or task stays here (MIP-728 / MIP-812). genos-api
 cannot remove it (this service writes the table), and nothing tells collab
-about a delete (the api→collab calls are `replace-blocks`, `read-threads`, `reply-thread` and `resolve-thread`, none about a delete), so the cleanup
+about a delete (the api→collab calls are `replace-blocks`, `read-threads`, `create-thread`, `reply-thread` and `resolve-thread`, none about a delete), so the cleanup
 is a sweep you run on demand, not an on-delete hook.
 
 ```
