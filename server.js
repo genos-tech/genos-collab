@@ -6,6 +6,7 @@ import { logger } from "./logger.js";
 import { REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
 import { READ_THREADS_PATH, handleReadThreads } from "./threadsRead.js";
 import { REPLY_THREAD_PATH, RESOLVE_THREAD_PATH, handleReplyThread, handleResolveThread } from "./threadsWrite.js";
+import { CREATE_THREAD_PATH, handleCreateThread } from "./threadsCreate.js";
 import { EDIT_BLOCK_PATH, READ_BLOCKS_PATH, handleEditBlock, handleReadBlocks } from "./blockEdit.js";
 import { accessHooks } from "./access.js";
 import { isPrivateHost, pgSslConfig } from "./transport.js";
@@ -174,6 +175,7 @@ const server = new Hocuspocus({
             [READ_THREADS_PATH]: handleReadThreads,
             [REPLY_THREAD_PATH]: handleReplyThread,
             [RESOLVE_THREAD_PATH]: handleResolveThread,
+            [CREATE_THREAD_PATH]: handleCreateThread,
             [READ_BLOCKS_PATH]: handleReadBlocks,
             [EDIT_BLOCK_PATH]: handleEditBlock,
         };

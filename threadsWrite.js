@@ -1,5 +1,5 @@
 // Server-side comment writes: genos-api's way to REPLY to and RESOLVE a comment
-// thread on a note (MIP-1100). Creating a thread is not here on purpose: that
+// thread on a note (MIP-1100). Creating a thread is `threadsCreate.js` (MIP-1644): that
 // needs the anchor text found in the body and a `comment` mark written on it.
 //
 // `POST /internal/documents/reply-thread   { documentName, threadId, userId, text, metadata? }`
@@ -102,7 +102,7 @@ export const commentBodyFromText = (text) => {
     return JSON.parse(JSON.stringify(editor.document));
 };
 
-const cleanMetadata = (metadata) => {
+export const cleanMetadata = (metadata) => {
     if (metadata === undefined || metadata === null) return undefined;
     const via = metadata && typeof metadata === "object" ? metadata.via : null;
     const keys = metadata && typeof metadata === "object" ? Object.keys(metadata) : [];
@@ -137,7 +137,7 @@ const requestFields = async (request, secret) => {
 };
 
 // A document that exists, live or stored: writing must never create one.
-const documentExists = async (instance, loadState, documentName) => {
+export const documentExists = async (instance, loadState, documentName) => {
     if (instance.documents?.get(documentName)) return true;
     return Boolean(await loadState(documentName));
 };
@@ -149,10 +149,10 @@ const liveThread = (doc, threadId) => {
     return yThread;
 };
 
-const newStore = (doc, userId) =>
+export const newStore = (doc, userId) =>
     new YjsThreadStore(userId, doc.getMap(THREADS_ROOT), new DefaultThreadStoreAuth(userId, "comment"));
 
-const run = async (instance, documentName, write) => {
+export const run = async (instance, documentName, write) => {
     const connection = await instance.openDirectConnection(documentName, { userId: "genos-api" });
     let outcome;
     try {
@@ -167,13 +167,14 @@ const run = async (instance, documentName, write) => {
     return outcome;
 };
 
-const respond = async (name, logger, work) => {
+export const respond = async (name, logger, work) => {
     try {
         return { status: 200, body: await work() };
     } catch (err) {
         if (err instanceof HttpError) {
             logger.warn(`${name} refused status=${err.status}: ${err.message}`);
-            return { status: err.status, body: { error: err.message } };
+            // An error may carry a body of its own (a `code` and the facts a caller can act on).
+            return { status: err.status, body: err.body ?? { error: err.message } };
         }
         logger.error(`${name} failed:`, err);
         return { status: 500, body: { error: "write failed" } };

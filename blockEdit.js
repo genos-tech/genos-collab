@@ -114,7 +114,7 @@ export const blockHash = (block) =>
 // its hash is that of its text and style, comment mark included: adding a comment to a block does change
 // the block's hash, which is the safe direction. Writing keeps using `getSchemaHolder()`.
 let readerHolder = null;
-const getReaderHolder = () => {
+export const getReaderHolder = () => {
     if (!readerHolder) {
         readerHolder = BlockNoteEditor.create({
             schema: createEditorSchema(),
