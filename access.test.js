@@ -766,3 +766,166 @@ test("checkAccess does not log a no-answer itself; its caller decides how loudly
     assert.equal(verdict.allow, null);
     assert.deepEqual(log.lines, { info: [], warn: [], error: [] });
 });
+
+// ---------------------------------------------------------------------------
+// Server-only comment metadata (`via`): only the server's own writes may carry it
+
+const VIA = { kind: "oauth", app: "claude" };
+const COMMENT_BODY = [{ type: "paragraph", content: "a note" }];
+
+// A comment the way the editor's own store writes it, with metadata the editor never sets.
+async function commentWithMetadata(doc, userId, metadata, threadMetadata) {
+    const store = new YjsThreadStore(userId, doc.getMap("threads"), new DefaultThreadStoreAuth(userId, "editor"));
+    const thread = await store.createThread({ initialComment: { body: COMMENT_BODY, metadata }, metadata: threadMetadata });
+    return thread.id;
+}
+
+const firstComment = (doc, threadId) => doc.getMap("threads").get(threadId).get("comments").get(0);
+const metadataOf = (doc, threadId) => firstComment(doc, threadId).get("metadata");
+
+const persistedDoc = (documentName) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, stored.get(documentName));
+    return doc;
+};
+
+// What the API's reply-thread / create-thread do: a direct connection and a transaction whose
+// origin is a string, not a connection.
+async function serverWrites(documentName, write) {
+    const connection = await server.openDirectConnection(documentName, { userId: "genos-api" });
+    try {
+        await connection.transact((doc) => doc.transact(() => write(doc), "api-thread-write"), "api-thread-write");
+    } finally {
+        await connection.disconnect();
+    }
+}
+
+test("an editor cannot give its own comment a `via`", async () => {
+    const name = seedNote();
+    grant(name, "ed", 2);
+    grant(name, "watcher", 2);
+    const watcher = await open(name, "watcher");
+    const tab = await open(name, "ed");
+
+    const threadId = await commentWithMetadata(tab.doc, "ed", { via: VIA });
+    await settled(tab.provider);
+
+    await until("the thread to reach the server", () => server.documents.get(name).getMap("threads").has(threadId));
+    await until("the server to take the via back", () => metadataOf(server.documents.get(name), threadId) === undefined);
+    await until("the watcher to lose it", () => watcher.doc.getMap("threads").has(threadId) && metadataOf(watcher.doc, threadId) === undefined);
+    await until("the sender to lose it", () => metadataOf(tab.doc, threadId) === undefined);
+    await until("the stored copy to lose it", () => persistedThreads(name).includes(threadId) && metadataOf(persistedDoc(name), threadId) === undefined);
+    // The comment itself is untouched.
+    assert.deepEqual(firstComment(server.documents.get(name), threadId).get("body"), COMMENT_BODY);
+    tab.close();
+    watcher.close();
+});
+
+test("a viewer cannot give its own comment a `via` either", async () => {
+    const name = seedNote();
+    grant(name, "viewer", 3);
+    const tab = await open(name, "viewer");
+
+    const threadId = await commentWithMetadata(tab.doc, "viewer", { via: VIA });
+    await settled(tab.provider);
+
+    await until("the comment to be stored", () => persistedThreads(name).includes(threadId));
+    await until("the via to be taken back", () => metadataOf(persistedDoc(name), threadId) === undefined);
+    assert.equal(metadataOf(server.documents.get(name), threadId), undefined);
+    tab.close();
+});
+
+test("a client reply cannot carry a `via`, other metadata stays", async () => {
+    const name = seedNote();
+    grant(name, "ed", 2);
+    const tab = await open(name, "ed");
+    const threadId = await comment(tab.doc, "ed");
+    await settled(tab.provider);
+
+    const store = new YjsThreadStore("ed", tab.doc.getMap("threads"), new DefaultThreadStoreAuth("ed", "editor"));
+    await store.addComment({ threadId, comment: { body: COMMENT_BODY, metadata: { via: VIA, other: 1 } } });
+    await settled(tab.provider);
+
+    const reply = () => server.documents.get(name).getMap("threads").get(threadId).get("comments").get(1);
+    await until("the reply to arrive without its via", () => {
+        const c = server.documents.get(name).getMap("threads").get(threadId).get("comments");
+        return c.length === 2 && reply().get("metadata")?.via === undefined;
+    });
+    assert.deepEqual(reply().get("metadata"), { other: 1 });
+    tab.close();
+});
+
+test("a `via` smuggled in a thread's own metadata, or as a nested type, is removed too", async () => {
+    const name = seedNote();
+    grant(name, "ed", 2);
+    const tab = await open(name, "ed");
+
+    const nested = new Y.Map();
+    nested.set("via", VIA);
+    const a = await commentWithMetadata(tab.doc, "ed", undefined, { via: VIA });
+    const b = await commentWithMetadata(tab.doc, "ed");
+    firstComment(tab.doc, b).set("metadata", nested);
+    await settled(tab.provider);
+
+    const live = () => server.documents.get(name).getMap("threads");
+    await until("both threads to arrive clean", () => live().has(a) && live().has(b) && live().get(a).get("metadata") === undefined && firstComment(server.documents.get(name), b).get("metadata") === undefined);
+    tab.close();
+});
+
+test("the server's own `via` survives, reaches the tabs and is stored", async () => {
+    const name = seedNote();
+    grant(name, "ed", 2);
+    const tab = await open(name, "ed");
+
+    let threadId;
+    await serverWrites(name, (doc) => {
+        const store = new YjsThreadStore("owner", doc.getMap("threads"), new DefaultThreadStoreAuth("owner", "comment"));
+        store.createThread({ initialComment: { body: COMMENT_BODY, metadata: { via: VIA } } }).then((t) => (threadId = t.id));
+    });
+    await until("the tab to receive the thread", () => threadId && tab.doc.getMap("threads").has(threadId));
+    assert.deepEqual(metadataOf(tab.doc, threadId), { via: VIA });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(metadataOf(server.documents.get(name), threadId), { via: VIA });
+    assert.deepEqual(metadataOf(persistedDoc(name), threadId), { via: VIA });
+    assert.deepEqual(metadataOf(tab.doc, threadId), { via: VIA });
+    tab.close();
+});
+
+test("a person's resolve, reply or reaction on a server-written thread leaves its `via`", async () => {
+    const name = seedNote();
+    grant(name, "ed", 2);
+    const tab = await open(name, "ed");
+    let threadId;
+    await serverWrites(name, (doc) => {
+        const store = new YjsThreadStore("owner", doc.getMap("threads"), new DefaultThreadStoreAuth("owner", "comment"));
+        store.createThread({ initialComment: { body: COMMENT_BODY, metadata: { via: VIA } } }).then((t) => (threadId = t.id));
+    });
+    await until("the tab to receive the thread", () => threadId && tab.doc.getMap("threads").has(threadId));
+
+    const store = new YjsThreadStore("ed", tab.doc.getMap("threads"), new DefaultThreadStoreAuth("ed", "editor"));
+    await store.addComment({ threadId, comment: { body: COMMENT_BODY } });
+    await store.resolveThread({ threadId });
+    await store.addReaction({ threadId, commentId: firstComment(tab.doc, threadId).get("id"), emoji: "x" });
+    await settled(tab.provider);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    const live = server.documents.get(name);
+    assert.equal(live.getMap("threads").get(threadId).get("comments").length, 2);
+    assert.equal(live.getMap("threads").get(threadId).get("resolved"), true);
+    assert.deepEqual(metadataOf(live, threadId), { via: VIA });
+    assert.deepEqual(metadataOf(tab.doc, threadId), { via: VIA });
+    tab.close();
+});
+
+test("a comment with no metadata is left alone", async () => {
+    const name = seedNote();
+    grant(name, "ed", 2);
+    const tab = await open(name, "ed");
+    const threadId = await comment(tab.doc, "ed");
+    await settled(tab.provider);
+    await until("the thread to be stored", () => persistedThreads(name).includes(threadId));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(metadataOf(server.documents.get(name), threadId), undefined);
+    assert.deepEqual(firstComment(server.documents.get(name), threadId).get("body"), [{ type: "paragraph", content: "a note" }]);
+    tab.close();
+});

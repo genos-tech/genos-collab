@@ -10,6 +10,7 @@
 import { Forbidden, Unauthorized } from "@hocuspocus/common";
 import jwt from "jsonwebtoken";
 import { applyViewerComment } from "./viewerComments.js";
+import { guardClientComments } from "./serverOnlyMetadata.js";
 
 // Owner and editor. Viewer (3), and anything Django may add later, reads only.
 const WRITE_ROLES = new Set([1, 2]);
@@ -285,6 +286,22 @@ export function accessHooks({
         // the rest.
         async beforeHandleMessage({ connection, document, update }) {
             applyViewerComment({ connection, document, message: update, logger });
+        },
+
+        // A browser may not write server-only comment metadata (`via`, the "by Claude"
+        // label): it is taken back off whatever a connection wrote (serverOnlyMetadata.js).
+        async afterLoadDocument({ document }) {
+            try {
+                guardClientComments(document, {
+                    onStripped: (connection) =>
+                        logger.warn(
+                            `stripped server-only comment metadata user=${connection?.context?.userId} doc=${document.name}`,
+                        ),
+                });
+            } catch (err) {
+                // A document that cannot be watched is still served: this guard is not the access check.
+                logger.error(`could not watch comments doc=${document.name}: ${err.message}`);
+            }
         },
 
         // Re-check open connections while the server is up.

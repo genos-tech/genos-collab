@@ -7,7 +7,7 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 22, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, [`blockEdit.js`](blockEdit.js) for server-side block reads and edits, and [`transport.js`](transport.js) for which connections may be plaintext
+- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, [`serverOnlyMetadata.js`](serverOnlyMetadata.js) for comment metadata a browser may not write, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, [`blockEdit.js`](blockEdit.js) for server-side block reads and edits, and [`transport.js`](transport.js) for which connections may be plaintext
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
 - **AuthZ:** per-document check delegated to Django (fail-closed, default-deny); viewers are read-only, and every open connection is re-checked periodically
@@ -64,6 +64,22 @@ and reconnects.
    and comment marks. Any other change in the same update, or an update that
    can't be judged in full (structs waiting on missing dependencies), is
    refused whole.
+
+   **Server-only comment metadata** ([`serverOnlyMetadata.js`](serverOnlyMetadata.js),
+   MIP-1752). genos-api's MCP comment writes stamp `metadata.via = {kind, app?}`,
+   shown in the editor as the "by Claude" label, and a browser writes the same Y.Doc
+   directly, so it could forge that label on its own comment. A transaction whose
+   origin is a browser `Connection` (editors and viewers alike; the server's own
+   writes have a string origin) has `via` taken off every comment or thread it
+   added or changed, in a correcting transaction right after; other metadata keys
+   stay. It is cleaned, not refused, because Hocuspocus can only refuse by closing
+   the connection and a browser legitimately replays what the server missed,
+   possibly including a real `via` (a refusal would lock that person out of the
+   note). Other open tabs may see a forged `via` for the instant between the two
+   updates; the store is debounced, so it is not stored in practice, and the correction's own store overwrites it. Only the comments a transaction touched are
+   looked at, so resolving or replying never strips a server-written `via`. A
+   forged `via` written before this guard stays in the stored doc until its
+   comment is next written to by a client.
 
 3. **Re-check open connections** ([`access.js`](access.js)). Opening a
    document used to be the only check, so somebody removed from a project
