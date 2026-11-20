@@ -122,6 +122,17 @@ export const cleanMetadata = (metadata) => {
     return { via: { kind: via.kind, ...("app" in via ? { app: via.app } : {}) } };
 };
 
+// The `via` a stored comment carries, for a reader: `{kind, app?}` or null. The shape the server
+// writes (`cleanMetadata`), checked again on the way out, so a comment with anything else in its
+// metadata (a doc stored before the browser strip, MIP-1752) reads as having none. Never throws.
+export const readableVia = (metadata) => {
+    try {
+        return cleanMetadata(metadata)?.via ?? null;
+    } catch {
+        return null;
+    }
+};
+
 const requestFields = async (request, secret) => {
     if (!secret) throw new HttpError(503, "internal endpoint disabled");
     if (request.method !== "POST") throw new HttpError(405, "POST only");
