@@ -356,6 +356,17 @@ npm run sweep:orphans                       # DRY RUN: counts only, deletes noth
 npm run sweep:orphans -- --delete           # actually delete (read "Before --delete")
 ```
 
+**Scheduled run (MIP-1823).** A Railway cron service, `collab-orphan-sweep`, runs
+`node cron-sweep-orphans.js` once a day. It is the same sweep with the defaults above
+(30 grace days, `--max-delete` 100, soft-deleted tasks report-only) and no flags. It is a
+**dry run** unless the service variable `COLLAB_SWEEP_DELETE` is `1` or `true`. Any other
+value is a dry run too, with a warning. The run logs the report's counts and exits 0 (done),
+2 (a guard aborted, nothing deleted) or 1 (other error), so a failed run is red in Railway.
+It does not write a `CronHeartbeat` row: collab has no write access to genos-api's database,
+so a missing run is caught only by Railway's run history, not by `ops_alert_tick`.
+The service definition lives in genos-api `.railway/railway.ts` (the `crons` partial) and the
+operator steps in genos-docs `operations/COLLAB_ORPHAN_SWEEP.md`.
+
 Flags: `--grace-days N` (default 30), `--max-delete N` (default 100; a run that
 would delete more aborts whole), `--include-soft-deleted-tasks` (see below).
 Exit code 0 on success, 2 when a guard aborted the run, 1 on any other error.
