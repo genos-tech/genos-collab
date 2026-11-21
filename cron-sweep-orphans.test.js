@@ -169,7 +169,8 @@ test("any other error exits 1 with the error name and message only", async () =>
     );
     assert.equal(code, 1);
     assert.match(rec.text(), /cron failed \(mode=dry-run\): TypeError: connect ECONNREFUSED/);
-    assert.ok(!rec.text().includes("at "), "no stack trace in the log");
+    // A stack frame, not the word: "heartbeat " contains "at ".
+    assert.ok(!/\n\s+at /.test(rec.text()), "no stack trace in the log");
 });
 
 test("a missing PG_PASSWORD is a config abort: exit 2, pools never opened", async () => {
@@ -188,4 +189,117 @@ test("a missing PG_PASSWORD is a config abort: exit 2, pools never opened", asyn
     );
     assert.equal(code, 2);
     assert.match(rec.text(), /PG_PASSWORD is unset/);
+});
+
+// ---- the heartbeat (MIP-1858) --------------------------------------------
+// The run reports started / succeeded / failed to genos-api, so a run that stops is missed and
+// alerts. Best effort: nothing about the heartbeat may change the sweep's exit code.
+
+const HB_ENV = { DJANGO_BASE_URL: "https://api.example.test/api/v2", EXTERNAL_CRON_HEARTBEAT_TOKEN: "tok-123" };
+const HB_URL = "https://api.example.test/api/v2/health/cron/collab-orphan-sweep/";
+
+// Records each heartbeat request; `status` is what it answers, `throws` makes the network fail.
+function fakeFetch({ status = 200, throws = null } = {}) {
+    const calls = [];
+    const fetchFn = async (url, init) => {
+        calls.push({ url, init, body: JSON.parse(init.body) });
+        if (throws) throw throws;
+        return { ok: status >= 200 && status < 300, status };
+    };
+    return { calls, fetchFn };
+}
+
+const okSweep = async () => ({ summary: summarize([]), deleted: 0 });
+
+test("a run reports started, then succeeded, to the external-cron endpoint", async () => {
+    const rec = recorder();
+    const pools = fakePools();
+    const http = fakeFetch();
+    const code = await runScheduledSweep(HB_ENV, { log: rec.log, makePoolsFn: pools.makePoolsFn, sweepFn: okSweep, fetchFn: http.fetchFn });
+    assert.equal(code, 0);
+    assert.deepEqual(
+        http.calls.map((c) => c.body),
+        [{ phase: "started" }, { phase: "succeeded" }],
+    );
+    for (const c of http.calls) {
+        assert.equal(c.url, HB_URL);
+        assert.equal(c.init.method, "POST");
+        assert.equal(c.init.headers.authorization, "Bearer tok-123");
+        assert.equal(c.init.redirect, "error", "the token is never sent to somewhere a redirect points");
+    }
+});
+
+test("a failed run reports failed with the error's type, never its message", async () => {
+    const rec = recorder();
+    const pools = fakePools();
+    const http = fakeFetch();
+    const code = await runScheduledSweep(HB_ENV, {
+        log: rec.log,
+        makePoolsFn: pools.makePoolsFn,
+        sweepFn: async () => {
+            throw new SweepAbort("would delete 300 documents of user 42");
+        },
+        fetchFn: http.fetchFn,
+    });
+    assert.equal(code, 2);
+    assert.deepEqual(http.calls.at(-1).body, { phase: "failed", error: "SweepAbort" });
+    assert.ok(!JSON.stringify(http.calls).includes("user 42"), "the failure message is not sent");
+});
+
+test("an unexpected error reports its type", async () => {
+    const rec = recorder();
+    const pools = fakePools();
+    const http = fakeFetch();
+    const code = await runScheduledSweep(HB_ENV, {
+        log: rec.log,
+        makePoolsFn: pools.makePoolsFn,
+        sweepFn: async () => {
+            throw new TypeError("boom");
+        },
+        fetchFn: http.fetchFn,
+    });
+    assert.equal(code, 1);
+    assert.deepEqual(http.calls.at(-1).body, { phase: "failed", error: "TypeError" });
+});
+
+test("a heartbeat that cannot be sent is a warning: the sweep still passes", async () => {
+    const rec = recorder();
+    const pools = fakePools();
+    const http = fakeFetch({ throws: new TypeError("fetch failed") });
+    const code = await runScheduledSweep(HB_ENV, { log: rec.log, makePoolsFn: pools.makePoolsFn, sweepFn: okSweep, fetchFn: http.fetchFn });
+    assert.equal(code, 0);
+    assert.ok(rec.lines.some(([level, m]) => level === "warn" && m.includes("heartbeat started not sent")));
+    assert.ok(rec.lines.some(([level, m]) => level === "info" && m.includes("cron finished ok")));
+});
+
+test("a refused heartbeat (HTTP 404) is a warning, not a failure", async () => {
+    const rec = recorder();
+    const pools = fakePools();
+    const http = fakeFetch({ status: 404 });
+    const code = await runScheduledSweep(HB_ENV, { log: rec.log, makePoolsFn: pools.makePoolsFn, sweepFn: okSweep, fetchFn: http.fetchFn });
+    assert.equal(code, 0);
+    assert.ok(rec.lines.some(([level, m]) => level === "warn" && m.includes("HTTP 404")));
+});
+
+test("without the token nothing is sent, the run still passes, and the log says why", async () => {
+    const rec = recorder();
+    const pools = fakePools();
+    const http = fakeFetch();
+    const code = await runScheduledSweep(
+        { DJANGO_BASE_URL: HB_ENV.DJANGO_BASE_URL },
+        { log: rec.log, makePoolsFn: pools.makePoolsFn, sweepFn: okSweep, fetchFn: http.fetchFn },
+    );
+    assert.equal(code, 0);
+    assert.equal(http.calls.length, 0);
+    assert.ok(rec.lines.some(([level, m]) => level === "warn" && m.includes("EXTERNAL_CRON_HEARTBEAT_TOKEN is unset")));
+});
+
+test("the token and the URL never reach the log", async () => {
+    const rec = recorder();
+    const pools = fakePools();
+    const http = fakeFetch({ throws: new Error(`connect failed to ${HB_URL}`) });
+    await runScheduledSweep(HB_ENV, { log: rec.log, makePoolsFn: pools.makePoolsFn, sweepFn: okSweep, fetchFn: http.fetchFn });
+    const text = rec.text();
+    assert.ok(!text.includes("tok-123"));
+    assert.ok(!text.includes("api.example.test"));
 });

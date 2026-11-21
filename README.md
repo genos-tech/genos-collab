@@ -362,8 +362,14 @@ npm run sweep:orphans -- --delete           # actually delete (read "Before --de
 **dry run** unless the service variable `COLLAB_SWEEP_DELETE` is `1` or `true`. Any other
 value is a dry run too, with a warning. The run logs the report's counts and exits 0 (done),
 2 (a guard aborted, nothing deleted) or 1 (other error), so a failed run is red in Railway.
-It does not write a `CronHeartbeat` row: collab has no write access to genos-api's database,
-so a missing run is caught only by Railway's run history, not by `ops_alert_tick`.
+It cannot write a `CronHeartbeat` row (collab has no write access to genos-api's database), so it
+reports each run to genos-api instead (MIP-1858): `started`, then `succeeded` or `failed` with the
+exception's type only, `POST {DJANGO_BASE_URL}/health/cron/collab-orphan-sweep/`, bearer
+`EXTERNAL_CRON_HEARTBEAT_TOKEN`. genos-api records it like a `--heartbeat` cron, so a run that stops
+raises the missed-run alert. The report is best effort: a heartbeat that does not arrive is a warning
+in the log and never changes the exit code. Both services need the same `EXTERNAL_CRON_HEARTBEAT_TOKEN`,
+and the cron needs `DJANGO_BASE_URL` (the API base, as the server uses it). Without them the log says
+which one is unset.
 The service definition lives in genos-api `.railway/railway.ts` (the `crons` partial) and the
 operator steps in genos-docs `operations/COLLAB_ORPHAN_SWEEP.md`.
 
