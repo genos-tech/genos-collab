@@ -8,6 +8,7 @@ import { READ_THREADS_PATH, handleReadThreads } from "./threadsRead.js";
 import { REPLY_THREAD_PATH, RESOLVE_THREAD_PATH, handleReplyThread, handleResolveThread } from "./threadsWrite.js";
 import { CREATE_THREAD_PATH, handleCreateThread } from "./threadsCreate.js";
 import { EDIT_BLOCK_PATH, READ_BLOCKS_PATH, handleEditBlock, handleReadBlocks } from "./blockEdit.js";
+import { FORGET_DOCUMENT_PATH, handleForgetDocument } from "./documentForget.js";
 import { accessHooks } from "./access.js";
 import { isPrivateHost, pgSslConfig } from "./transport.js";
 
@@ -179,6 +180,8 @@ const server = new Hocuspocus({
             [READ_BLOCKS_PATH]: handleReadBlocks,
             [EDIT_BLOCK_PATH]: handleEditBlock,
         };
+        // Needs the database, not just stored state (see documentForget.js).
+        handlers[FORGET_DOCUMENT_PATH] = (args) => handleForgetDocument({ ...args, pool });
         const handler = Object.hasOwn(handlers, path) ? handlers[path] : null;
         if (!handler) return;
         const { status, body } = await handler({
