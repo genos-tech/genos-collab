@@ -67,6 +67,32 @@ test("a document whose parent still exists is refused and kept", async () => {
     assert.equal(f.calls.length, 0);
 });
 
+const scrubbedTask = { is_deleted: true, title: "(deleted)", empty: true };
+
+test("a task body whose row was scrubbed (force delete of the highest-numbered task) is deleted (MIP-1942)", async () => {
+    const f = fakes({ parentRows: [scrubbedTask] });
+    const r = await call(f, { documentName: "task-body:7" });
+    assert.equal(r.status, 200);
+    assert.equal(f.stored.has("task-body:7"), false);
+});
+
+test("a soft-deleted task that can still be restored keeps its body (409) (MIP-1942)", async () => {
+    for (const row of [
+        { ...scrubbedTask, title: "Real title" },
+        { ...scrubbedTask, empty: false },
+        { ...scrubbedTask, is_deleted: false },
+    ]) {
+        const f = fakes({ parentRows: [row] });
+        assert.equal((await call(f, { documentName: "task-body:7" })).status, 409);
+        assert.equal(f.stored.has("task-body:7"), true);
+    }
+});
+
+test("the scrub exception is for task bodies only: a note row is never 'scrubbed'", async () => {
+    const f = fakes({ parentRows: [scrubbedTask] });
+    assert.equal((await call(f, { documentName: "my-note:5" })).status, 409);
+});
+
 test("a name that is not a document name is a 400", async () => {
     const f = fakes();
     for (const name of ["x:1", "my-note:0", "my-note:1; drop", 5, undefined]) {
