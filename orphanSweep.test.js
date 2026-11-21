@@ -9,7 +9,6 @@ import {
     V,
     classifyDocument,
     formatReport,
-    nameShape,
     parseArgs,
     parseDocumentName,
     poolConfig,
@@ -278,21 +277,28 @@ test("a parent that reappears between the two passes is not deleted", async () =
 
 // ---- reporting ------------------------------------------------------------
 
-test("the report holds counts and digit-masked shapes, never a document name", async () => {
-    const docs = [...DOCS, ["weird\u0000name-99999", ago(400)]];
+test("the report holds counts only, never a document name or any part of one (MIP-1859)", async () => {
+    const docs = [...DOCS, ["weird\u0000name-99999", ago(400)], ["scratch-doc", ago(400)]];
     const { pool } = fakeDb({ docs, tables: PARENTS });
     const { summary } = await sweep({ yjsPool: pool, apiPool: pool, now: () => NOW });
     const text = formatReport(summary, { apply: false, graceDays: 30, includeSoftDeletedTasks: false, maxDelete: 100 });
     assert.match(text, /dry-run \(nothing is deleted\)/);
     assert.match(text, /would delete: 2/);
-    assert.match(text, /unparseable names \(kept, never deleted\): 3/);
+    assert.match(text, /unparseable names \(kept, never deleted\): 4/);
     assert.doesNotMatch(text, /my-note:7\b|task-body:9\b|99999/);
-    assert.match(text, /"scratch-doc": 1/);
+    // The unparseable names' letters must not be printed either: not as a shape, not in any form.
+    assert.doesNotMatch(text, /scratch|weird/);
+    assert.doesNotMatch(text, /"/, "no quoted shapes");
 });
 
-test("nameShape masks digits, caps length and strips control characters", () => {
-    assert.equal(nameShape("a-123-b\u0007\n"), "a-N-b??");
-    assert.equal(nameShape("x".repeat(500)).length, 48);
+test("summarize keeps only the number of unparseable names", () => {
+    const s = summarize([
+        { name: "scratch-doc", family: null, id: null, verdict: V.UNPARSEABLE },
+        { name: "my-note:012", family: null, id: null, verdict: V.UNPARSEABLE },
+        { name: "my-note:1", family: "my-note", id: "1", verdict: V.LIVE },
+    ]);
+    assert.equal(s.unparseable, 2);
+    assert.equal(JSON.stringify(s).includes("scratch"), false, "no part of an unparseable name is kept");
 });
 
 test("summarize counts verdicts per family", () => {
