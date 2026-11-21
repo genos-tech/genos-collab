@@ -27,7 +27,7 @@ const copied = new Set(
 );
 
 // Entry points: what the image starts, and what the README tells operators to run in it.
-const ENTRY_POINTS = ["server.js", "sweep-orphans.js"];
+const ENTRY_POINTS = ["server.js", "sweep-orphans.js", "cron-sweep-orphans.js"];
 
 const relativeImports = (file) => {
     const source = readFileSync(path.join(root, file), "utf8");
