@@ -26,6 +26,14 @@ export function readOnlyFor(body) {
     return !(body.role_id === null || WRITE_ROLES.has(body.role_id));
 }
 
+// Django marks the documents of an archived project or group chat `archived: true` next to the
+// Viewer role (MIP-1938). An archived document is read-only for everyone, and the viewer exception
+// for comments does not apply: nothing may be written to it until it is restored. Only an explicit
+// `true` counts, so an older Django that never sends the key changes nothing.
+export function archivedFor(body) {
+    return !!body && typeof body === "object" && body.archived === true;
+}
+
 // What the client is told when a document was refused only because Django
 // could not be asked (MIP-921). Every other refusal reaches it as
 // Hocuspocus' own `permission-denied`. The client matches this literal
@@ -46,7 +54,7 @@ export const OPEN_RETRY_DELAYS_MS = [1000, 2000];
 export const OPEN_ATTEMPT_TIMEOUT_MS = 4000;
 
 // One access check. Resolves to one of:
-//   { allow: true, readOnly }        Django said 200
+//   { allow: true, readOnly, archived }  Django said 200
 //   { allow: false, code, reason }   Django said no (400/401/403/404)
 //   { allow: null, detail }          no answer: transport error, 5xx, other;
 //                                    `detail` says which, for the caller's log
@@ -78,7 +86,8 @@ export async function checkAccess({ baseUrl, documentName, token, fetchImpl = fe
     }
     if (res.status === 200) {
         const body = await res.json().catch(() => undefined);
-        return { allow: true, readOnly: readOnlyFor(body) };
+        const archived = archivedFor(body);
+        return { allow: true, readOnly: archived || readOnlyFor(body), archived };
     }
     if (res.status === 401) {
         // Expired or revoked token. 4401 also tells the provider not to retry
@@ -168,11 +177,21 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
                             `revoked user=${connection.context?.userId} doc=${document.name} code=${verdict.code}`,
                         );
                         connection.close({ code: verdict.code, reason: verdict.reason });
-                    } else if (connection.readOnly !== verdict.readOnly) {
-                        logger.info(
-                            `role changed user=${connection.context?.userId} doc=${document.name} readOnly=${verdict.readOnly}`,
-                        );
-                        connection.readOnly = verdict.readOnly;
+                    } else {
+                        if (connection.readOnly !== verdict.readOnly) {
+                            logger.info(
+                                `role changed user=${connection.context?.userId} doc=${document.name} readOnly=${verdict.readOnly}`,
+                            );
+                            connection.readOnly = verdict.readOnly;
+                        }
+                        // Archived or restored while the document is open (MIP-1938).
+                        const archived = verdict.archived === true;
+                        if (connection.context && !!connection.context.archived !== archived) {
+                            logger.info(
+                                `archive changed user=${connection.context.userId} doc=${document.name} archived=${archived}`,
+                            );
+                            connection.context.archived = archived;
+                        }
                     }
                 }
             };
@@ -277,7 +296,7 @@ export function accessHooks({
             // one. Before this, a viewer was refused only by their own browser.
             connection.readOnly = verdict.readOnly;
             // The token is kept for the re-check.
-            return { userId: decoded.user_id, token };
+            return { userId: decoded.user_id, token, archived: verdict.archived };
         },
 
         // A viewer may still comment (viewerComments.js). Their connection is
@@ -285,6 +304,8 @@ export function accessHooks({
         // instead when it is nothing but a comment, and let Hocuspocus refuse
         // the rest.
         async beforeHandleMessage({ connection, document, update }) {
+            // An archived document takes no comment either (MIP-1938).
+            if (connection.context?.archived) return;
             applyViewerComment({ connection, document, message: update, logger });
         },
 

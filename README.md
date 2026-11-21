@@ -55,6 +55,15 @@ and reconnects.
    viewer was refused only by their own browser; talking to this server
    directly, they could edit.
 
+   **Archived projects and group chats** (MIP-1938). For a document of an archived
+   project (task notes, task bodies) or of an archived chat (or the chat of an
+   archived project), Django answers `{"role_id": 3, "archived": true}`. The
+   connection is read-only, **and a viewer's comments are refused too**: an archive
+   is read-only for everyone, as it is over REST. The flag follows an archive or a
+   restore in place at the next re-check (60 s), no reconnect. A Django that never
+   sends `archived` changes nothing, so the two repos can deploy in either order
+   (api first is the one that closes the gap).
+
    **Viewers can still comment**, on purpose (the note editors keep the
    comment button in view mode). A BlockNote comment writes to the same
    Y.Doc as the body — its thread into the `threads` map, its anchor as a
