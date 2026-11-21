@@ -236,8 +236,8 @@ test("no secret configured turns the endpoint off", async () => {
     assert.equal(status, 503);
 });
 
-test("only note documents can be read, and the body must be well-formed", async () => {
-    for (const documentName of ["task-body:1", "my-note:0", "my-note:abc", "other:1", "my-note:1; DROP", 7, undefined]) {
+test("only note and task-body documents can be read, and the body must be well-formed", async () => {
+    for (const documentName of ["task-body:0", "my-note:0", "my-note:abc", "other:1", "my-note:1; DROP", 7, undefined]) {
         assert.equal((await post({ documentName })).status, 400, String(documentName));
     }
     const get = await fetch(`${baseUrl}${READ_THREADS_PATH}`, { method: "GET", headers: { Authorization: `Bearer ${token()}` } });
@@ -323,4 +323,24 @@ test("a deleted comment returns no `via`", async () => {
     const { threads } = await (await post({ documentName: "task-note:303" })).json();
     assert.equal(threads[0].comments[0].deleted, true);
     assert.equal("via" in threads[0].comments[0], false);
+});
+
+test("a task body's comment threads are read from its own document (MIP-1863)", async () => {
+    const doc = newDoc(["Phase 1 ships first.", "Retention is 180 days."]);
+    const { store, thread } = await commentOn(doc, "user-a", "Retention is 180 days", "why 180?");
+    await store.addComment({ threadId: thread.id, comment: { body: [{ type: "paragraph", content: "audit" }] } });
+    persist("task-body:55", doc);
+
+    const res = await post({ documentName: "task-body:55" });
+    assert.equal(res.status, 200);
+    const { threads } = await res.json();
+    assert.equal(threads.length, 1);
+    assert.equal(threads[0].id, thread.id);
+    assert.equal(threads[0].anchorText, "Retention is 180 days");
+    assert.equal(threads[0].comments.length, 2);
+    assert.equal(threads[0].comments[0].userId, "user-a");
+    // A task nobody has opened has no doc and no threads: nothing is created.
+    const none = await post({ documentName: "task-body:56" });
+    assert.deepEqual(await none.json(), { threads: [] });
+    assert.equal(stored.has("task-body:56"), false);
 });

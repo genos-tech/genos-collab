@@ -23,8 +23,8 @@ import { readableVia } from "./threadsWrite.js";
 export const READ_THREADS_PATH = "/internal/documents/read-threads";
 export { INTERNAL_AUDIENCE };
 
-// Notes only. A task body's comments are the task's own comment thread.
-const ALLOWED_DOCUMENT = /^(my-note|task-note|chat-note):[1-9][0-9]*$/;
+// Notes and task bodies (MIP-1863): a task body is a Yjs doc too, `task-body:<id>`, with the same `threads` map.
+const ALLOWED_DOCUMENT = /^(my-note|task-note|chat-note|task-body):[1-9][0-9]*$/;
 
 const FRAGMENT_NAME = "document-store";
 const THREADS_ROOT = "threads";
@@ -107,7 +107,7 @@ export async function handleReadThreads({ request, instance, loadState, secret, 
         const payload = await readJson(request);
         const { documentName } = payload || {};
         if (typeof documentName !== "string" || !ALLOWED_DOCUMENT.test(documentName)) {
-            throw new HttpError(400, "documentName must be my-note:, task-note: or chat-note:<id>");
+            throw new HttpError(400, "documentName must be my-note:, task-note:, chat-note: or task-body:<id>");
         }
 
         const live = instance.documents?.get(documentName);

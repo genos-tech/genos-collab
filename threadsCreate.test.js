@@ -373,6 +373,7 @@ test("malformed requests are 400 and write nothing", async () => {
     const cases = [
         { documentName: "task:5" },
         { documentName: "my-note:0" },
+        { documentName: "task-body:0" },
         { userId: "not-a-user" },
         { text: "" },
         { text: undefined },
@@ -615,4 +616,16 @@ test("malformed seedBlocks are 400 and create nothing", async () => {
         assert.equal(res.status, 400, JSON.stringify(seedBlocks).slice(0, 30));
         nothingCreated(name);
     }
+});
+
+test("a task body takes a comment the way a note does: same thread, same mark (MIP-1863)", async () => {
+    const name = noteWith(BODY, "task-body");
+    const res = await create({ documentName: name, ...good });
+    assert.equal(res.status, 200);
+    const out = await res.json();
+    assert.equal(out.ok, true);
+    assert.equal(out.blockId, "intro");
+    const doc = reload(name);
+    assert.equal(doc.getMap("threads").size, 1);
+    assert.ok(doc.getMap("threads").get(out.threadId));
 });

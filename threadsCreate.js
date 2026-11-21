@@ -52,8 +52,8 @@ import { cleanMetadata, commentBodyFromText, documentExists, newStore, respond, 
 export const CREATE_THREAD_PATH = "/internal/documents/create-thread";
 export { INTERNAL_AUDIENCE };
 
-// Notes only, like the other thread endpoints: a task body's comments are the task's own comments.
-const ALLOWED_DOCUMENT = /^(my-note|task-note|chat-note):[1-9][0-9]*$/;
+// Notes and task bodies (MIP-1863), like the other thread endpoints.
+const ALLOWED_DOCUMENT = /^(my-note|task-note|chat-note|task-body):[1-9][0-9]*$/;
 const BLOCK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const THREADS_ROOT = "threads";
@@ -219,7 +219,7 @@ const requestFields = async (request, secret) => {
     const payload = (await readJson(request)) || {};
     const { documentName, userId, anchorText, blockId, occurrence, seedBlocks } = payload;
     if (typeof documentName !== "string" || !ALLOWED_DOCUMENT.test(documentName)) {
-        throw new HttpError(400, "documentName must be my-note:, task-note: or chat-note:<id>");
+        throw new HttpError(400, "documentName must be my-note:, task-note:, chat-note: or task-body:<id>");
     }
     if (typeof userId !== "string" || !USER_ID.test(userId)) throw new HttpError(400, "userId must be a user id");
     if (typeof anchorText !== "string" || anchorText.trim() === "") throw new HttpError(400, "anchorText is required");
