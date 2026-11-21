@@ -406,7 +406,8 @@ dry run, are forced read-only by Postgres. Only `SELECT` on the four parent
 tables and `origin_taskactivity`, plus `DELETE` on `yjs_documents`, is needed.
 The sweep never reads the `data` column and never prints a document name: the
 report is counts per family and verdict, the id range of what would be deleted,
-and digit-masked shapes of unparseable names.
+and a count of unparseable names. No unparseable name is printed, not even a
+masked shape: its letters can be content too (MIP-1859).
 
 **Guards that abort the run** (nothing deleted): a parent table that does not
 exist or is empty; a lookup error; more candidates than `--max-delete`. The
