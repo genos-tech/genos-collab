@@ -10,6 +10,9 @@
 // The log carries counts and id ranges only, the same report the CLI prints:
 // never a document name (not even a masked shape), a title or a document's content.
 //
+// Each run reports started / succeeded / failed to genos-api (MIP-1858), so a run
+// that stops is alerted as missed. See reportHeartbeat.
+//
 // Exit codes match the CLI: 0 done, 2 a guard aborted the run (nothing
 // deleted), 1 any other error. A non-zero exit marks the Railway run red.
 
@@ -18,6 +21,42 @@ import { formatReport, makePools, SweepAbort, sweep } from "./orphanSweep.js";
 import { logger } from "./logger.js";
 
 export const DELETE_SWITCH = "COLLAB_SWEEP_DELETE";
+
+// The heartbeat (MIP-1858). This run is not a Django command, so it cannot write a CronHeartbeat row:
+// it reports each phase to genos-api's external-cron endpoint, which records it and raises the
+// missed-run alert when the reports stop. The name must match `ops_alerts.EXTERNAL_CRONS` in genos-api.
+export const HEARTBEAT_NAME = "collab-orphan-sweep";
+export const HEARTBEAT_TOKEN_ENV = "EXTERNAL_CRON_HEARTBEAT_TOKEN";
+const HEARTBEAT_TIMEOUT_MS = 10_000;
+
+// Reports one phase ("started" | "succeeded" | "failed") to genos-api. Best effort, never throws, and
+// returns whether it arrived: a heartbeat that does not arrive is a warning, and the run's own exit
+// code is decided by the sweep alone. The log names what was missing, never the token or the URL.
+export async function reportHeartbeat(env, phase, { error, fetchFn = fetch, log = logger } = {}) {
+    const base = (env.DJANGO_BASE_URL ?? "").trim().replace(/\/+$/, "");
+    const token = (env[HEARTBEAT_TOKEN_ENV] ?? "").trim();
+    if (!base || !token) {
+        const missing = base ? HEARTBEAT_TOKEN_ENV : "DJANGO_BASE_URL";
+        log.warn(`sweep:orphans heartbeat ${phase} not sent: ${missing} is unset`);
+        return false;
+    }
+    try {
+        const body = error === undefined ? { phase } : { phase, error };
+        const res = await fetchFn(`${base}/health/cron/${HEARTBEAT_NAME}/`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+            body: JSON.stringify(body),
+            // A redirect is not followed: the token must not go to wherever it points.
+            redirect: "error",
+            signal: AbortSignal.timeout(HEARTBEAT_TIMEOUT_MS),
+        });
+        if (res.ok) return true;
+        log.warn(`sweep:orphans heartbeat ${phase} refused: HTTP ${res.status}`);
+    } catch (err) {
+        log.warn(`sweep:orphans heartbeat ${phase} not sent: ${err?.name ?? "error"}`);
+    }
+    return false;
+}
 
 // Same thresholds as the CLI's defaults. They are fixed here on purpose: the
 // scheduled run has no flags, so changing a threshold is a reviewed code change.
@@ -42,12 +81,14 @@ export function readDeleteSwitch(env) {
 
 // One scheduled pass. `deps` is for tests: the real sweep and pools by default.
 export async function runScheduledSweep(env = process.env, deps = {}) {
-    const { sweepFn = sweep, makePoolsFn = makePools, log = logger, now } = deps;
+    const { sweepFn = sweep, makePoolsFn = makePools, log = logger, now, fetchFn } = deps;
+    const beat = (phase, extra) => reportHeartbeat(env, phase, { fetchFn, log, ...extra });
     const { apply, unrecognised } = readDeleteSwitch(env);
     const mode = apply ? "DELETE" : "dry-run";
     if (unrecognised) {
         log.warn(`${DELETE_SWITCH} is set to an unrecognised value: running as a dry run. Use 1 to delete, or unset it.`);
     }
+    await beat("started");
 
     let yjsPool;
     let apiPool;
@@ -60,15 +101,20 @@ export async function runScheduledSweep(env = process.env, deps = {}) {
         if (apply) log.info(`sweep:orphans deleted: ${deleted}`);
         else log.info("sweep:orphans dry run: nothing was deleted");
         log.info(`sweep:orphans cron finished ok (mode=${mode})`);
+        await beat("succeeded");
         return 0;
     } catch (err) {
+        // The type only goes to genos-api: a message can quote data.
+        const label = err instanceof SweepAbort ? "SweepAbort" : (err?.name ?? "Error");
         if (err instanceof SweepAbort) {
             log.error(`sweep:orphans cron aborted (mode=${mode}): ${err.message}`);
             log.error("sweep:orphans nothing was deleted by this run unless a 'deleted:' line was logged above.");
+            await beat("failed", { error: label });
             return 2;
         }
         // Message only, no stack: a connection error can carry connection detail.
         log.error(`sweep:orphans cron failed (mode=${mode}): ${err.name}: ${err.message}`);
+        await beat("failed", { error: label });
         return 1;
     } finally {
         await Promise.allSettled([yjsPool?.end(), apiPool?.end()].filter(Boolean));
