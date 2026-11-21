@@ -25,6 +25,8 @@ import {
     checkAccess,
     checkAccessForOpen,
     readOnlyFor,
+    archivedFor,
+
     startAccessRecheck,
 } from "./access.js";
 import { isCommentOnlyUpdate } from "./viewerComments.js";
@@ -154,6 +156,10 @@ const tokenFor = (userId) => jwt.sign({ user_id: userId }, SECRET, { expiresIn: 
 
 const grant = (documentName, userId, roleId) =>
     django.set(`${documentName} ${userId}`, { status: 200, body: { role_id: roleId } });
+
+// An archived project's document (MIP-1938): Django answers Viewer plus `archived: true`.
+const grantArchived = (documentName, userId) =>
+    django.set(`${documentName} ${userId}`, { status: 200, body: { role_id: 3, archived: true } });
 
 const until = async (what, predicate, ms = 3000) => {
     const deadline = Date.now() + ms;
@@ -422,7 +428,7 @@ test("checkAccessForOpen: retries only a no-answer, then reports how many tries 
         checkAccessForOpen({ baseUrl: "http://x", documentName: "d", token: "t", fetchImpl, sleep, delaysMs: [5, 7], logger: quiet });
 
     const recovers = answers(502, 200);
-    assert.deepEqual(await ask(recovers.fetchImpl), { allow: true, readOnly: false });
+    assert.deepEqual(await ask(recovers.fetchImpl), { allow: true, readOnly: false, archived: false });
     assert.equal(recovers.calls.length, 2);
     assert.deepEqual(slept, [5]);
 
@@ -480,6 +486,56 @@ test("a viewer can still comment, and the comment is persisted and broadcast", a
     assert.match(bodyOf(watcher.doc), new RegExp(threadId));
     tab.close();
     watcher.close();
+});
+
+test("an archived document is read-only for everyone, comments included", async () => {
+    const name = seedNote();
+    grantArchived(name, "ed");
+    const tab = await open(name, "ed");
+    assert.equal(tab.provider.authorizedScope, "readonly");
+    // The comment goes first and alone: a refused edit before it would leave the comment waiting on
+    // structs the server never applied, which proves nothing about the archive.
+    const threadId = await comment(tab.doc, "ed");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(server.documents.get(name).getMap("threads").has(threadId), false);
+    typeInto(tab.doc, "HACKED ");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.doesNotMatch(bodyOf(server.documents.get(name)), /HACKED/);
+    assert.doesNotMatch(persistedBody(name), /HACKED/);
+    tab.close();
+});
+
+test("an archive that happens while a note is open takes effect at the next re-check, and a restore undoes it", async () => {
+    const name = seedNote();
+    grant(name, "u", 1);
+    const tab = await open(name, "u");
+    assert.equal(tab.provider.authorizedScope, "read-write");
+
+    grantArchived(name, "u");
+    await recheck.sweep();
+    const connection = server.documents.get(name).getConnections()[0];
+    assert.equal(connection.readOnly, true);
+    const refused = await comment(tab.doc, "u");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(server.documents.get(name).getMap("threads").has(refused), false);
+    typeInto(tab.doc, "HACKED ");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.doesNotMatch(bodyOf(server.documents.get(name)), /HACKED/);
+
+    // Role unchanged but archived dropped: write is back, and so are comments.
+    grant(name, "u", 1);
+    await recheck.sweep();
+    assert.equal(connection.readOnly, false);
+    assert.equal(connection.context.archived, false);
+    tab.close();
+});
+
+test("an archived task body (role null is never writable once archived) is read-only", async () => {
+    const name = `task-body:${++docCounter}`;
+    grantArchived(name, "member");
+    const tab = await open(name, "member");
+    assert.equal(tab.provider.authorizedScope, "readonly");
+    tab.close();
 });
 
 test("a comment carrying a body edit is refused whole", async () => {
@@ -725,6 +781,13 @@ test("two tabs with one token are checked once per sweep", async () => {
 // ---------------------------------------------------------------------------
 // Django's answer
 
+test("archivedFor: only an explicit true counts, and an archived document is read-only whatever the role", () => {
+    assert.equal(archivedFor({ role_id: 3, archived: true }), true);
+    assert.equal(archivedFor({ role_id: 1 }), false);
+    assert.equal(archivedFor({ role_id: 1, archived: "yes" }), false);
+    assert.equal(archivedFor(undefined), false);
+});
+
 test("readOnlyFor: write needs a role Django named as owner or editor", () => {
     assert.equal(readOnlyFor({ role_id: 1 }), false);
     assert.equal(readOnlyFor({ role_id: 2 }), false);
@@ -737,8 +800,8 @@ test("readOnlyFor: write needs a role Django named as owner or editor", () => {
 test("checkAccess maps every status, and reads an unparseable 200 as read-only", async () => {
     const answer = (status, text = "{}") => async () => new Response(text, { status });
     const ask = (fetchImpl) => checkAccess({ baseUrl: "http://x", documentName: "d", token: "t", fetchImpl, logger: quiet });
-    assert.deepEqual(await ask(answer(200, '{"role_id":2}')), { allow: true, readOnly: false });
-    assert.deepEqual(await ask(answer(200, "not json")), { allow: true, readOnly: true });
+    assert.deepEqual(await ask(answer(200, '{"role_id":2}')), { allow: true, readOnly: false, archived: false });
+    assert.deepEqual(await ask(answer(200, "not json")), { allow: true, readOnly: true, archived: false });
     assert.deepEqual(await ask(answer(401)), { allow: false, code: 4401, reason: "Unauthorized" });
     for (const status of [400, 403, 404]) {
         assert.deepEqual(await ask(answer(status)), { allow: false, code: 4403, reason: "Forbidden" }, String(status));
