@@ -9,8 +9,8 @@
 //
 // `POST /internal/documents/read-threads { documentName }` answers with every
 // thread: its comments (author id, times, the comment body as BlockNote blocks,
-// for the API to turn into markdown), resolved state, and the text it is
-// anchored to. It is read-only and never creates a document: a note nobody has
+// for the API to turn into markdown, and `via` `{kind, app?}` when a server write
+// stamped one, MIP-1759), resolved state, and the text it is anchored to. It is read-only and never creates a document: a note nobody has
 // opened has no doc, and no threads.
 //
 // Auth is the replace-blocks token (same secret, same audience): this exposes
@@ -18,6 +18,7 @@
 
 import * as Y from "yjs";
 import { HttpError, INTERNAL_AUDIENCE, readJson, verifyInternalToken } from "./bodyReplace.js";
+import { readableVia } from "./threadsWrite.js";
 
 export const READ_THREADS_PATH = "/internal/documents/read-threads";
 export { INTERNAL_AUDIENCE };
@@ -75,14 +76,19 @@ export const readThreads = (doc) => {
             resolvedAt: raw.resolved === true ? iso(raw.resolvedUpdatedAt) : null,
             createdAt: iso(raw.createdAt),
             anchorText: anchors.get(raw.id) ?? null,
-            comments: (Array.isArray(raw.comments) ? raw.comments : []).map((c) => ({
-                id: c.id,
-                userId: typeof c.userId === "string" ? c.userId : null,
-                createdAt: iso(c.createdAt),
-                updatedAt: iso(c.updatedAt),
-                deleted: Boolean(c.deletedAt),
-                body: c.deletedAt ? null : (c.body ?? null),
-            })),
+            comments: (Array.isArray(raw.comments) ? raw.comments : []).map((c) => {
+                // How a comment arrived (`{kind, app?}`, MIP-1759): only when the server wrote it.
+                const via = c.deletedAt ? null : readableVia(c.metadata);
+                return {
+                    id: c.id,
+                    userId: typeof c.userId === "string" ? c.userId : null,
+                    createdAt: iso(c.createdAt),
+                    updatedAt: iso(c.updatedAt),
+                    deleted: Boolean(c.deletedAt),
+                    body: c.deletedAt ? null : (c.body ?? null),
+                    ...(via ? { via } : {}),
+                };
+            }),
         });
     }
     return threads.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));

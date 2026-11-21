@@ -275,3 +275,52 @@ test("only a comment mark anchors a thread: another mark carrying a thread id is
     const [t] = readThreads(doc);
     assert.equal(t.anchorText, null);
 });
+
+// MIP-1759: a comment a server write stamped carries its reduced `via`; nothing else of its metadata.
+const commentWithMetadata = async (doc, words, metadata, userId = "user-a") => {
+    const store = new YjsThreadStore(userId, doc.getMap("threads"), new DefaultThreadStoreAuth(userId, "editor"));
+    const thread = await store.createThread({ initialComment: { body: [{ type: "paragraph", content: "hi" }], metadata } });
+    markWords(doc, words, thread.id);
+    return { store, thread };
+};
+
+test("a comment written with a server `via` returns it, and a comment without one has no `via`", async () => {
+    const doc = newDoc(["Alpha beta gamma."]);
+    const { store, thread } = await commentWithMetadata(doc, "beta", { via: { kind: "oauth", app: "claude" } });
+    await store.addComment({ threadId: thread.id, comment: { body: [{ type: "paragraph", content: "human" }] } });
+    persist("task-note:301", doc);
+
+    const { threads } = await (await post({ documentName: "task-note:301" })).json();
+    assert.deepEqual(threads[0].comments[0].via, { kind: "oauth", app: "claude" });
+    assert.equal("via" in threads[0].comments[1], false, "a person's comment has no via key");
+});
+
+test("a `via` that is not exactly the server's shape is not returned", async () => {
+    const doc = newDoc(["One two three four five six."]);
+    const cases = {
+        two: { via: { kind: "api_key", key_name: "my-laptop-claude", key_prefix: "gnos_ab" } },
+        three: { via: { kind: "github", app: "claude" } },
+        four: { via: { kind: "oauth", app: "Not A Family!" } },
+        five: { via: "oauth", extra: true },
+        six: ["via"],
+    };
+    for (const [words, metadata] of Object.entries(cases)) await commentWithMetadata(doc, words, metadata);
+    persist("task-note:302", doc);
+
+    const { threads } = await (await post({ documentName: "task-note:302" })).json();
+    assert.equal(threads.length, 5);
+    for (const t of threads) assert.equal("via" in t.comments[0], false, JSON.stringify(t.comments[0]));
+});
+
+test("a deleted comment returns no `via`", async () => {
+    const doc = newDoc(["Alpha beta gamma."]);
+    const { store, thread } = await commentWithMetadata(doc, "beta", { via: { kind: "api_key" } });
+    await store.addComment({ threadId: thread.id, comment: { body: [{ type: "paragraph", content: "keep" }] } });
+    const first = doc.getMap("threads").get(thread.id).get("comments").get(0).get("id");
+    await store.deleteComment({ threadId: thread.id, commentId: first, softDelete: true });
+    persist("task-note:303", doc);
+
+    const { threads } = await (await post({ documentName: "task-note:303" })).json();
+    assert.equal(threads[0].comments[0].deleted, true);
+    assert.equal("via" in threads[0].comments[0], false);
+});
