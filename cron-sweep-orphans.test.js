@@ -111,7 +111,7 @@ test("an unrecognised switch value warns and still does a dry run", async () => 
 
 test("the log carries the report's counts, never a parsed document name", async () => {
     // Parsed names are reported only as an id range. An unparseable name is
-    // reported as a digit-masked shape, so its digits never reach the log.
+    // reported as a count, so neither its digits nor its letters reach the log.
     const rows = [
         { name: "task-body:4242", family: "task-body", id: "4242", verdict: V.ORPHAN_MISSING },
         { name: "legacy-doc:98765", family: null, id: null, verdict: V.UNPARSEABLE },
@@ -128,8 +128,9 @@ test("the log carries the report's counts, never a parsed document name", async 
     );
     const text = rec.text();
     assert.ok(!text.includes("task-body:4242"), "a parsed name is not logged, only its id range");
-    assert.ok(!text.includes("98765"), "digits of an unparseable name are masked");
-    assert.match(text, /"legacy-doc:N": 1/);
+    assert.ok(!text.includes("98765"), "digits of an unparseable name are not logged");
+    assert.ok(!text.includes("legacy"), "an unparseable name's letters are not logged either (MIP-1859)");
+    assert.match(text, /unparseable names \(kept, never deleted\): 1/);
     assert.match(text, /yjs_documents rows examined: 2/);
     assert.match(text, /would delete: 1/);
 });

@@ -7,8 +7,8 @@
 // the service by default: a dry run only reads and logs counts. Anything else
 // in the variable, including a typo, is a dry run too, with a warning.
 //
-// The log carries counts and digit-masked shapes only, the same report the
-// CLI prints: never a document name, a title or a document's content.
+// The log carries counts and id ranges only, the same report the CLI prints:
+// never a document name (not even a masked shape), a title or a document's content.
 //
 // Exit codes match the CLI: 0 done, 2 a guard aborted the run (nothing
 // deleted), 1 any other error. A non-zero exit marks the Railway run red.

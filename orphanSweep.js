@@ -14,8 +14,9 @@
 //
 // - DRY-RUN BY DEFAULT. Deleting takes the explicit `apply` option, and a
 //   dry run's connections are read-only at the Postgres level.
-// - It reads NAMES and timestamps only. `data` is never selected, and
-//   nothing prints a name beyond its family and a digit-masked shape.
+// - It reads NAMES and timestamps only. `data` is never selected, and the
+//   report prints counts and id ranges only: never a name, not even a masked
+//   shape of an unparseable one (MIP-1859: its letters can be content too).
 // - A name that is not exactly `<known prefix>:<canonical positive integer>`
 //   is reported and never deleted. The grammar is stricter than genos-api's
 //   `parse_document_name` (whose `int()` accepts " 12", "+12", "1_2").
@@ -116,22 +117,13 @@ export function classifyDocument({ name, updatedAt }, state, { now, graceDays, i
 
 // ---- reporting (pure) -----------------------------------------------------
 
-// Digits masked, non-printables replaced, length capped: enough to see what
-// kind of name it is, nothing that could be content.
-export function nameShape(name) {
-    return String(name)
-        .slice(0, 48)
-        .replace(/[0-9]+/g, "N")
-        .replace(/[^\x20-\x7e]/g, "?");
-}
-
 export function summarize(rows) {
     const byFamily = {};
-    const unparseable = {};
+    let unparseable = 0;
     for (const r of rows) {
         if (r.verdict === V.UNPARSEABLE) {
-            const shape = nameShape(r.name);
-            unparseable[shape] = (unparseable[shape] || 0) + 1;
+            // A count only: an unparseable name is never shown, masked or not (MIP-1859).
+            unparseable += 1;
             continue;
         }
         const f = (byFamily[r.family] ||= { total: 0, verdicts: {}, deletable: null });
@@ -167,9 +159,7 @@ export function formatReport(summary, { apply, graceDays, includeSoftDeletedTask
             lines.push(`    deletable ids: ${f.deletable.minId}..${f.deletable.maxId}`);
         }
     }
-    const shapes = Object.entries(summary.unparseable);
-    lines.push(`unparseable names (kept, never deleted): ${shapes.reduce((a, [, n]) => a + n, 0)}`);
-    for (const [shape, n] of shapes.sort()) lines.push(`    "${shape}": ${n}`);
+    lines.push(`unparseable names (kept, never deleted): ${summary.unparseable}`);
     lines.push(`would delete: ${summary.wouldDelete}`);
     return lines.join("\n");
 }
