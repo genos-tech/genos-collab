@@ -25,7 +25,7 @@ const request = (body, { method = "POST", auth = `Bearer ${token()}` } = {}) => 
     };
 };
 
-const fakes = ({ parentRows = [] } = {}) => {
+const fakes = ({ parentRows = [], history = { n: 1, system: true } } = {}) => {
     const calls = [];
     const stored = new Set(["my-note:5", "task-body:7"]);
     const open = { name: "my-note:5" };
@@ -39,6 +39,7 @@ const fakes = ({ parentRows = [] } = {}) => {
         },
         pool: {
             query: async (sql, params) => {
+                if (sql.includes("origin_taskactivity")) return { rows: [history] };
                 if (sql.startsWith("SELECT")) return { rows: parentRows };
                 calls.push(["delete", params[0]]);
                 const had = stored.delete(params[0]);
@@ -83,6 +84,14 @@ test("a soft-deleted task that can still be restored keeps its body (409) (MIP-1
         { ...scrubbedTask, is_deleted: false },
     ]) {
         const f = fakes({ parentRows: [row] });
+        assert.equal((await call(f, { documentName: "task-body:7" })).status, 409);
+        assert.equal(f.stored.has("task-body:7"), true);
+    }
+});
+
+test("a task titled (deleted) with a real history is not mistaken for a scrub", async () => {
+    for (const history of [{ n: 3, system: true }, { n: 1, system: false }, { n: 0, system: false }]) {
+        const f = fakes({ parentRows: [scrubbedTask], history });
         assert.equal((await call(f, { documentName: "task-body:7" })).status, 409);
         assert.equal(f.stored.has("task-body:7"), true);
     }

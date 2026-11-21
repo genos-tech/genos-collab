@@ -9,14 +9,14 @@
 // sweep uses), so a bad or forged call cannot erase a live note, and a failed lookup answers 500,
 // never "gone". A task that was emptied but kept its row (its number is the project's highest) is
 // accepted only when the row carries the scrub signature (is_deleted, title "(deleted)", no
-// content); a soft-deleted task that can still be restored answers 409.
+// content, and one system history row); a soft-deleted task that can still be restored answers 409.
 //
 // Order matters: open editors are closed and the document is unloaded FIRST, because unloading
 // stores the state, and only then is the row deleted. Deleting first would let the unload write it
 // back.
 
 import { HttpError, INTERNAL_AUDIENCE, readJson, verifyInternalToken } from "./bodyReplace.js";
-import { FAMILIES, parseDocumentName } from "./orphanSweep.js";
+import { ACTIVITY_TABLE, FAMILIES, parseDocumentName } from "./orphanSweep.js";
 
 // Must match genos-api `force_delete.SCRUBBED_TITLE`.
 const SCRUBBED_TITLE = "(deleted)";
@@ -47,7 +47,17 @@ export const handleForgetDocument = async ({ request, instance, pool, secret, lo
         // A task row that force delete emptied but had to keep (its number is the project's
         // highest) has this signature; nothing else does, so the caller is not trusted (MIP-1942).
         const scrubbed = (row) => kind === "task" && row.is_deleted === true && row.title === SCRUBBED_TITLE && row.empty === true;
-        if (parent.rows.length > 0 && !scrubbed(parent.rows[0])) throw new HttpError(409, "parent still exists");
+        if (parent.rows.length > 0) {
+            if (!scrubbed(parent.rows[0])) throw new HttpError(409, "parent still exists");
+            // The title and the empty column could be set by anyone; the scrub also leaves exactly
+            // one history row, the system's "status Deleted" (`force_delete._scrub`).
+            const history = await pool.query(
+                `SELECT count(*)::int AS n, COALESCE(bool_and(actor_id IS NULL), false) AS system FROM ${ACTIVITY_TABLE} WHERE task_id = $1::bigint`,
+                [parsed.id],
+            );
+            const h = history.rows[0];
+            if (!h || h.n !== 1 || h.system !== true) throw new HttpError(409, "parent still exists");
+        }
 
         instance.closeConnections(documentName);
         const open = instance.documents.get(documentName);
