@@ -369,7 +369,7 @@ test("only note documents, a well-formed thread id, user id and flag", async () 
     const { name, threadId } = await noteWithThread();
     const good = { documentName: name, threadId, userId: OWNER, text: "hi", mayResolveAny: true };
     for (const bad of [
-        { documentName: "task-body:1" },
+        { documentName: "task-body:0" },
         { documentName: "my-note:0" },
         { documentName: "other:1" },
         { documentName: 7 },
@@ -428,4 +428,20 @@ test("an editor that has the note open receives the reply and the resolve live, 
         provider.destroy();
         socket.destroy();
     }
+});
+
+test("a task body's thread can be replied to and resolved, as a note's can (MIP-1863)", async () => {
+    const { name, threadId } = await noteWithThread("task-body");
+    const replied = await reply({ documentName: name, threadId, userId: OWNER, text: "from the api on a task" });
+    assert.equal(replied.status, 200);
+    assert.equal((await replied.json()).commentCount, 2);
+
+    const resolved = await resolve({ documentName: name, threadId, userId: AUTHOR, mayResolveAny: false });
+    assert.equal(resolved.status, 200);
+    assert.equal((await resolved.json()).resolved, true);
+
+    // The editor's own store reads the same thread back: a task editor that has the body open sees it.
+    const store = storeFor(reload(name), OTHER);
+    assert.equal(store.getThread(threadId).resolved, true);
+    assert.equal(store.getThread(threadId).comments.length, 2);
 });

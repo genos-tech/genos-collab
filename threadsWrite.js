@@ -53,8 +53,8 @@ export { INTERNAL_AUDIENCE };
 
 export const TRANSACTION_ORIGIN = "api-thread-write";
 
-// Notes only, like read-threads: a task body's comments are the task's own comment thread.
-const ALLOWED_DOCUMENT = /^(my-note|task-note|chat-note):[1-9][0-9]*$/;
+// Notes and task bodies (MIP-1863), like read-threads.
+const ALLOWED_DOCUMENT = /^(my-note|task-note|chat-note|task-body):[1-9][0-9]*$/;
 const THREADS_ROOT = "threads";
 // A thread id is a lib0 uuid; the same shape the api accepts when it reads one.
 const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -140,7 +140,7 @@ const requestFields = async (request, secret) => {
     const payload = (await readJson(request)) || {};
     const { documentName, threadId, userId } = payload;
     if (typeof documentName !== "string" || !ALLOWED_DOCUMENT.test(documentName)) {
-        throw new HttpError(400, "documentName must be my-note:, task-note: or chat-note:<id>");
+        throw new HttpError(400, "documentName must be my-note:, task-note:, chat-note: or task-body:<id>");
     }
     if (typeof threadId !== "string" || !THREAD_ID.test(threadId)) throw new HttpError(400, "threadId is malformed");
     if (typeof userId !== "string" || !USER_ID.test(userId)) throw new HttpError(400, "userId must be a user id");
