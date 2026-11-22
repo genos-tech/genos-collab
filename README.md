@@ -376,7 +376,8 @@ reports each run to genos-api instead (MIP-1858): `started`, then `succeeded` or
 exception's type only, `POST {DJANGO_BASE_URL}/health/cron/collab-orphan-sweep/`, bearer
 `EXTERNAL_CRON_HEARTBEAT_TOKEN`. genos-api records it like a `--heartbeat` cron, so a run that stops
 raises the missed-run alert. The report is best effort: a heartbeat that does not arrive is a warning
-in the log and never changes the exit code. Both services need the same `EXTERNAL_CRON_HEARTBEAT_TOKEN`,
+in the log and never changes the exit code. Each report is tried 3 times (15 s each, pauses of 3 s and 8 s)
+and the warning names the error code (for example `ENETUNREACH`), never the URL or token. Both services need the same `EXTERNAL_CRON_HEARTBEAT_TOKEN`,
 and the cron needs `DJANGO_BASE_URL` (the API base, as the server uses it). Without them the log says
 which one is unset.
 The service definition lives in genos-api `.railway/railway.ts` (the `crons` partial) and the
