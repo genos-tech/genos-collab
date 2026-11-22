@@ -27,12 +27,28 @@ export const DELETE_SWITCH = "COLLAB_SWEEP_DELETE";
 // missed-run alert when the reports stop. The name must match `ops_alerts.EXTERNAL_CRONS` in genos-api.
 export const HEARTBEAT_NAME = "collab-orphan-sweep";
 export const HEARTBEAT_TOKEN_ENV = "EXTERNAL_CRON_HEARTBEAT_TOKEN";
-const HEARTBEAT_TIMEOUT_MS = 10_000;
+const HEARTBEAT_TIMEOUT_MS = 15_000;
+// A fresh cron container can have no working route out for its first seconds, and the production run
+// of 2026-11-22 timed out on both reports. Each report is tried a few times, a pause between tries.
+export const HEARTBEAT_RETRY_DELAYS_MS = Object.freeze([3_000, 8_000]);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// What failed, never the URL or the token: the error's name plus the network error code when there
+// is one (ETIMEDOUT, ENETUNREACH, ENOTFOUND, UND_ERR_CONNECT_TIMEOUT), so the log says which kind.
+function describeError(err) {
+    const code = err?.cause?.code ?? err?.code;
+    return `${err?.name ?? "error"}${typeof code === "string" && /^[A-Z0-9_]{2,40}$/.test(code) ? ` (${code})` : ""}`;
+}
 
 // Reports one phase ("started" | "succeeded" | "failed") to genos-api. Best effort, never throws, and
 // returns whether it arrived: a heartbeat that does not arrive is a warning, and the run's own exit
 // code is decided by the sweep alone. The log names what was missing, never the token or the URL.
-export async function reportHeartbeat(env, phase, { error, fetchFn = fetch, log = logger } = {}) {
+// A network error or a 5xx is retried; any other answer (404 wrong token, 400) is final.
+export async function reportHeartbeat(
+    env,
+    phase,
+    { error, fetchFn = fetch, log = logger, delays = HEARTBEAT_RETRY_DELAYS_MS, sleepFn = sleep } = {},
+) {
     const base = (env.DJANGO_BASE_URL ?? "").trim().replace(/\/+$/, "");
     const token = (env[HEARTBEAT_TOKEN_ENV] ?? "").trim();
     if (!base || !token) {
@@ -40,20 +56,34 @@ export async function reportHeartbeat(env, phase, { error, fetchFn = fetch, log 
         log.warn(`sweep:orphans heartbeat ${phase} not sent: ${missing} is unset`);
         return false;
     }
-    try {
-        const body = error === undefined ? { phase } : { phase, error };
-        const res = await fetchFn(`${base}/health/cron/${HEARTBEAT_NAME}/`, {
-            method: "POST",
-            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-            body: JSON.stringify(body),
-            // A redirect is not followed: the token must not go to wherever it points.
-            redirect: "error",
-            signal: AbortSignal.timeout(HEARTBEAT_TIMEOUT_MS),
-        });
-        if (res.ok) return true;
-        log.warn(`sweep:orphans heartbeat ${phase} refused: HTTP ${res.status}`);
-    } catch (err) {
-        log.warn(`sweep:orphans heartbeat ${phase} not sent: ${err?.name ?? "error"}`);
+    const body = JSON.stringify(error === undefined ? { phase } : { phase, error });
+    const attempts = delays.length + 1;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+        let failure;
+        try {
+            const res = await fetchFn(`${base}/health/cron/${HEARTBEAT_NAME}/`, {
+                method: "POST",
+                headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+                body,
+                // A redirect is not followed: the token must not go to wherever it points.
+                redirect: "error",
+                signal: AbortSignal.timeout(HEARTBEAT_TIMEOUT_MS),
+            });
+            if (res.ok) return true;
+            if (res.status < 500) {
+                log.warn(`sweep:orphans heartbeat ${phase} refused: HTTP ${res.status}`);
+                return false;
+            }
+            failure = `HTTP ${res.status}`;
+        } catch (err) {
+            failure = describeError(err);
+        }
+        if (attempt === attempts) {
+            log.warn(`sweep:orphans heartbeat ${phase} not sent after ${attempts} tries: ${failure}`);
+            return false;
+        }
+        log.warn(`sweep:orphans heartbeat ${phase} try ${attempt} of ${attempts} failed: ${failure}`);
+        await sleepFn(delays[attempt - 1]);
     }
     return false;
 }
@@ -81,8 +111,8 @@ export function readDeleteSwitch(env) {
 
 // One scheduled pass. `deps` is for tests: the real sweep and pools by default.
 export async function runScheduledSweep(env = process.env, deps = {}) {
-    const { sweepFn = sweep, makePoolsFn = makePools, log = logger, now, fetchFn } = deps;
-    const beat = (phase, extra) => reportHeartbeat(env, phase, { fetchFn, log, ...extra });
+    const { sweepFn = sweep, makePoolsFn = makePools, log = logger, now, fetchFn, sleepFn } = deps;
+    const beat = (phase, extra) => reportHeartbeat(env, phase, { fetchFn, sleepFn, log, ...extra });
     const { apply, unrecognised } = readDeleteSwitch(env);
     const mode = apply ? "DELETE" : "dry-run";
     if (unrecognised) {

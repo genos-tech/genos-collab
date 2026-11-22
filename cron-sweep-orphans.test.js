@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DELETE_SWITCH, SCHEDULED_OPTIONS, readDeleteSwitch, runScheduledSweep } from "./cron-sweep-orphans.js";
+import { DELETE_SWITCH, SCHEDULED_OPTIONS, readDeleteSwitch, reportHeartbeat, runScheduledSweep } from "./cron-sweep-orphans.js";
 import { SweepAbort, V, summarize } from "./orphanSweep.js";
 
 // Records every log line by level, so a test can check what reached the log.
@@ -210,6 +210,7 @@ function fakeFetch({ status = 200, throws = null } = {}) {
     return { calls, fetchFn };
 }
 
+const noSleep = async () => {};
 const okSweep = async () => ({ summary: summarize([]), deleted: 0 });
 
 test("a run reports started, then succeeded, to the external-cron endpoint", async () => {
@@ -267,9 +268,9 @@ test("a heartbeat that cannot be sent is a warning: the sweep still passes", asy
     const rec = recorder();
     const pools = fakePools();
     const http = fakeFetch({ throws: new TypeError("fetch failed") });
-    const code = await runScheduledSweep(HB_ENV, { log: rec.log, makePoolsFn: pools.makePoolsFn, sweepFn: okSweep, fetchFn: http.fetchFn });
+    const code = await runScheduledSweep(HB_ENV, { log: rec.log, makePoolsFn: pools.makePoolsFn, sweepFn: okSweep, fetchFn: http.fetchFn, sleepFn: noSleep });
     assert.equal(code, 0);
-    assert.ok(rec.lines.some(([level, m]) => level === "warn" && m.includes("heartbeat started not sent")));
+    assert.ok(rec.lines.some(([level, m]) => level === "warn" && m.includes("heartbeat started not sent after 3 tries")));
     assert.ok(rec.lines.some(([level, m]) => level === "info" && m.includes("cron finished ok")));
 });
 
@@ -303,4 +304,41 @@ test("the token and the URL never reach the log", async () => {
     const text = rec.text();
     assert.ok(!text.includes("tok-123"));
     assert.ok(!text.includes("api.example.test"));
+});
+
+test("a heartbeat that times out is retried and arrives on a later try", async () => {
+    const rec = recorder();
+    let n = 0;
+    const calls = [];
+    const fetchFn = async (url, init) => {
+        calls.push(init.body);
+        if (++n < 3) throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
+        return { ok: true, status: 200 };
+    };
+    const slept = [];
+    const ok = await reportHeartbeat(HB_ENV, "started", { fetchFn, log: rec.log, sleepFn: async (ms) => slept.push(ms) });
+    assert.equal(ok, true);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(slept, [3000, 8000]);
+    assert.ok(rec.lines.some(([, m]) => m.includes("try 1 of 3 failed: TimeoutError")));
+});
+
+test("the network error code is logged, the URL and token are not", async () => {
+    const rec = recorder();
+    const err = Object.assign(new TypeError("fetch failed"), { cause: { code: "ENETUNREACH" } });
+    const ok = await reportHeartbeat(HB_ENV, "succeeded", { fetchFn: async () => { throw err; }, log: rec.log, sleepFn: noSleep });
+    assert.equal(ok, false);
+    const text = rec.lines.map(([, m]) => m).join("\n");
+    assert.ok(text.includes("TypeError (ENETUNREACH)"));
+    assert.ok(!text.includes("tok-123") && !text.includes("api.example.test"));
+});
+
+test("a 5xx is retried, a 404 is final", async () => {
+    const rec = recorder();
+    const five = fakeFetch({ status: 503 });
+    assert.equal(await reportHeartbeat(HB_ENV, "started", { fetchFn: five.fetchFn, log: rec.log, sleepFn: noSleep }), false);
+    assert.equal(five.calls.length, 3);
+    const four = fakeFetch({ status: 404 });
+    assert.equal(await reportHeartbeat(HB_ENV, "started", { fetchFn: four.fetchFn, log: rec.log, sleepFn: noSleep }), false);
+    assert.equal(four.calls.length, 1);
 });
