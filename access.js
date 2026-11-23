@@ -8,7 +8,7 @@
 // until they closed the tab.
 
 import { Forbidden, Unauthorized } from "@hocuspocus/common";
-import jwt from "jsonwebtoken";
+import { makeTokenVerifier } from "./tokenVerify.js";
 import { applyViewerComment } from "./viewerComments.js";
 import { guardClientComments } from "./serverOnlyMetadata.js";
 
@@ -222,6 +222,8 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
 // runs the re-check now (tests; the timer runs it every `recheckMs`).
 export function accessHooks({
     secret,
+    publicKey = "",
+    acceptHs256 = true,
     djangoBaseUrl,
     recheckMs,
     logger,
@@ -239,6 +241,8 @@ export function accessHooks({
     const askDjangoToOpen = (documentName, token) =>
         checkAccessForOpen({ baseUrl: djangoBaseUrl, documentName, token, delaysMs: openRetryDelaysMs });
     let recheck = null;
+    // HS256 (`secret`) and RS256 (`publicKey`) both verify during the MIP-2243 transition.
+    const verifyToken = makeTokenVerifier({ secret, publicKey, acceptHs256 });
 
     const hooks = {
         // Runs PER DOCUMENT, not per socket: Hocuspocus keys its hook payloads
@@ -262,7 +266,7 @@ export function accessHooks({
 
             let decoded;
             try {
-                decoded = jwt.verify(token, secret, { algorithms: ["HS256"] });
+                decoded = verifyToken(token);
             } catch {
                 throw new Error("Invalid or expired token");
             }

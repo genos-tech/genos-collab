@@ -15,7 +15,7 @@ and reconnects.
 ## How it works
 
 1. **Authenticate and authorize, together, per document.** `onAuthenticate`
-   verifies the client's JWT with `JWT_SECRET` (HS256), then asks Django
+   verifies the client's JWT (RS256 with `JWT_PUBLIC_KEY`, or HS256 with `JWT_SECRET` during the transition), then asks Django
    whether this user may open *this* document
    (`POST {DJANGO_BASE_URL}/collab/access/check/` with `{document_name}`).
    Either failure rejects the connection.
@@ -256,7 +256,9 @@ prefix; forgetting to costs availability, not confidentiality.
 | Variable         | Default            | Notes                                                                 |
 | ---------------- | ------------------ | --------------------------------------------------------------------- |
 | `PORT`           | `8891`             | Listen port. Railway injects this. `COLLAB_PORT` is an alias.         |
-| `JWT_SECRET`     | _required_         | **Must match the Django backend's JWT secret.** The server exits without it. |
+| `JWT_SECRET`     | _unset_            | The Django backend's HS256 secret. Verifies tokens only while `JWT_ACCEPT_HS256` is on. The server exits unless it or `JWT_PUBLIC_KEY` can verify tokens. Removed from this service at the MIP-2243 cutover. |
+| `JWT_PUBLIC_KEY` | _unset_            | The api's RS256 public key (PEM; `\n` escapes accepted). With it this service can verify tokens but never mint one (MIP-2243). |
+| `JWT_ACCEPT_HS256` | `true`           | `false` ends the HS256 transition window: a token signed with the shared secret, forged or real, is refused. |
 | `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** Plain `http://` only to a private host (`*.railway.internal`, a private IP, a compose service name): the check forwards each user's JWT. |
 | `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`), comment read (`/internal/documents/read-threads`) and comment writes (`/internal/documents/create-thread`, `/internal/documents/reply-thread`, `/internal/documents/resolve-thread`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |

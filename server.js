@@ -10,6 +10,7 @@ import { CREATE_THREAD_PATH, handleCreateThread } from "./threadsCreate.js";
 import { EDIT_BLOCK_PATH, READ_BLOCKS_PATH, handleEditBlock, handleReadBlocks } from "./blockEdit.js";
 import { FORGET_DOCUMENT_PATH, handleForgetDocument } from "./documentForget.js";
 import { accessHooks } from "./access.js";
+import { normalizePem, parseBoolDefaultTrue } from "./tokenVerify.js";
 import { isPrivateHost, pgSslConfig } from "./transport.js";
 
 const { Pool } = pg;
@@ -24,12 +25,16 @@ const PORT = parseInt(process.env.PORT || process.env.COLLAB_PORT || "8891", 10)
 // docker-compose dev stack already provides JWT_SECRET, so the only
 // setup that breaks is a bare `node server.js` with no env, and that
 // breaks loudly at boot instead of silently accepting forged tokens.
-const JWT_SECRET = process.env.JWT_SECRET;
-if (!JWT_SECRET) {
+const JWT_SECRET = process.env.JWT_SECRET || "";
+// MIP-2243: the api signs with a private key it alone holds; this server only gets the public
+// key (PEM, `\n` escapes accepted). While the api still signs HS256 (the transition window) the
+// shared secret verifies too; JWT_ACCEPT_HS256=false ends the window and refuses HS256.
+const JWT_PUBLIC_KEY = normalizePem(process.env.JWT_PUBLIC_KEY || "");
+const JWT_ACCEPT_HS256 = parseBoolDefaultTrue(process.env.JWT_ACCEPT_HS256);
+if (!(JWT_PUBLIC_KEY || (JWT_SECRET && JWT_ACCEPT_HS256))) {
     logger.error(
-        "FATAL: JWT_SECRET is unset — client tokens cannot be " +
-            "verified. Set JWT_SECRET to the same value as the api/sockets " +
-            "JWT_SECRET_KEY."
+        "FATAL: no way to verify client tokens. Set JWT_PUBLIC_KEY (the api's RS256 public key), " +
+            "or JWT_SECRET (same value as the api/sockets JWT_SECRET_KEY) with JWT_ACCEPT_HS256 on."
     );
     process.exit(1);
 }
@@ -153,6 +158,8 @@ const server = new Hocuspocus({
     // keeps an open connection to what Django currently allows (access.js).
     ...accessHooks({
         secret: JWT_SECRET,
+        publicKey: JWT_PUBLIC_KEY,
+        acceptHs256: JWT_ACCEPT_HS256,
         djangoBaseUrl: DJANGO_BASE_URL,
         recheckMs: ACCESS_RECHECK_MS,
         logger,
