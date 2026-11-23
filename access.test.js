@@ -28,6 +28,7 @@ import {
     archivedFor,
 
     startAccessRecheck,
+    renewConnectionToken,
 } from "./access.js";
 import { isCommentOnlyUpdate } from "./viewerComments.js";
 
@@ -991,4 +992,32 @@ test("a comment with no metadata is left alone", async () => {
     assert.equal(metadataOf(server.documents.get(name), threadId), undefined);
     assert.deepEqual(firstComment(server.documents.get(name), threadId).get("body"), [{ type: "paragraph", content: "a note" }]);
     tab.close();
+});
+
+// MIP-2242: the browser token lives 30 minutes, so an open editor sends a fresh one.
+test("a fresh token sent over the open connection replaces the stored one", async () => {
+    const name = seedNote();
+    grant(name, "u", 1);
+    const tab = await open(name, "u");
+    const connection = server.documents.get(name).getConnections()[0];
+    const old = connection.context.token;
+    const fresh = jwt.sign({ user_id: "u", n: 2 }, SECRET, { expiresIn: 1800 });
+    tab.provider.sendStateless(JSON.stringify({ type: "token", token: fresh }));
+    await until("the token to be replaced", () => connection.context.token === fresh);
+    assert.notEqual(old, fresh);
+    tab.close();
+});
+
+test("a renewal for another user, a forged one and an expired one are refused", () => {
+    const connection = { context: { userId: "u", token: "old" } };
+    const warnings = [];
+    const logger = { warn: (m) => warnings.push(m) };
+    const send = (token) =>
+        renewConnectionToken({ connection, payload: JSON.stringify({ type: "token", token }), secret: SECRET, logger });
+    assert.equal(send(jwt.sign({ user_id: "someone-else" }, SECRET, { expiresIn: 600 })), false);
+    assert.equal(send(jwt.sign({ user_id: "u" }, "not-the-secret", { expiresIn: 600 })), false);
+    assert.equal(send(jwt.sign({ user_id: "u" }, SECRET, { expiresIn: -10 })), false);
+    assert.equal(renewConnectionToken({ connection, payload: "not json", secret: SECRET, logger }), false);
+    assert.equal(connection.context.token, "old");
+    assert.equal(warnings.length, 1);
 });
