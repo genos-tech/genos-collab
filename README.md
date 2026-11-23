@@ -269,6 +269,11 @@ prefix; forgetting to costs availability, not confidentiality.
 | `PG_SSLMODE`     | `require`          | Postgres TLS, as libpq names it: `require` (encrypted, certificate unchecked), `verify-ca`, `verify-full`, or `disable`. `disable` is allowed only to loopback or a compose service name; `prefer` / `allow` are refused because they fall back to plaintext. |
 | `PG_SSLROOTCERT` | _system CAs_       | Path to a PEM CA bundle for `verify-ca` / `verify-full`.              |
 | `ACCESS_RECHECK_MS` | `60000`         | How often open connections are re-checked with Django. Bounds how long a revoked user keeps a document. |
+| `COLLAB_MAX_UPDATE_BYTES` | `5242880` (5 MiB) | Largest single message a client may send; a bigger one closes that connection (close code 1009) and is logged. `0` = off. |
+| `COLLAB_MAX_DOCUMENT_BYTES` | `26214400` (25 MiB) | Stored size of one document. At the cap, messages that write to it are refused and logged; reading it still works. `0` = off. |
+| `COLLAB_CONNECTS_PER_MINUTE` | `120` | Connection attempts per client address per minute; over it the address is refused for `COLLAB_CONNECT_BAN_SECONDS`. `0` = off. |
+| `COLLAB_CONNECT_BAN_SECONDS` | `120` | How long an address that went over stays refused. |
+| `COLLAB_TRUSTED_PROXY_HOPS` | `1` | Proxies in front of this server (Railway's edge is one). The client address is the `X-Forwarded-For` entry that many places from the right, so a client cannot choose it. `0` = use the socket's own address. |
 
 > **⚠️ `DJANGO_BASE_URL` on Railway / any non-compose deploy.**
 > The default `http://python:8890/api/v2` only resolves on the docker-compose
@@ -328,7 +333,7 @@ The [`Dockerfile`](Dockerfile) is `node:22-slim` and exposes port `8891`.
 
 Configured by [`railway.toml`](railway.toml):
 
-- **Builder:** Nixpacks — `npm ci --omit=dev`
+- **Builder:** Nixpacks — `npm ci --omit=dev --ignore-scripts`
 - **Start:** `node server.js`
 - **Health check:** `/` (120s timeout). It answers only once Postgres is
   reachable, so a deploy that can't connect keeps the previous one serving.

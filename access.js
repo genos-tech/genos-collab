@@ -217,6 +217,37 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
     return { sweep, stop: () => clearInterval(timer) };
 }
 
+// A browser's access token now lives 30 minutes (MIP-2242). The token a connection opened with is
+// the one the re-check sends to Django, so without a way to renew it every open editor would be
+// cut off at the first re-check after it expired. The client sends a fresh token as a stateless
+// message `{"type":"token","token":"<jwt>"}`; it replaces the stored one only if it is validly
+// signed, unexpired and belongs to the SAME user. Django still decides access on the next re-check.
+// `verifyToken` is the same HS256/RS256 verifier the connection opened with (tokenVerify.js,
+// MIP-2243); without one, `secret` verifies HS256 only.
+export function renewConnectionToken({ connection, payload, secret, verifyToken, logger }) {
+    let message;
+    try {
+        message = JSON.parse(payload);
+    } catch {
+        return false;
+    }
+    if (!message || message.type !== "token" || typeof message.token !== "string") return false;
+    const context = connection && connection.context;
+    if (!context || !context.userId) return false;
+    try {
+        const verify = verifyToken || makeTokenVerifier({ secret });
+        const decoded = verify(message.token);
+        if (decoded.user_id !== context.userId) {
+            logger.warn(`token renewal for another user refused user=${context.userId}`);
+            return false;
+        }
+    } catch {
+        return false;
+    }
+    context.token = message.token;
+    return true;
+}
+
 // The Hocuspocus hooks that decide who may open a document and what they
 // may do with it, for server.js to spread into its configuration. `sweep`
 // runs the re-check now (tests; the timer runs it every `recheckMs`).
@@ -301,6 +332,10 @@ export function accessHooks({
             connection.readOnly = verdict.readOnly;
             // The token is kept for the re-check.
             return { userId: decoded.user_id, token, archived: verdict.archived };
+        },
+
+        async onStateless({ connection, payload }) {
+            renewConnectionToken({ connection, payload, verifyToken, logger });
         },
 
         // A viewer may still comment (viewerComments.js). Their connection is
