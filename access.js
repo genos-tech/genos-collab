@@ -8,7 +8,7 @@
 // until they closed the tab.
 
 import { Forbidden, Unauthorized } from "@hocuspocus/common";
-import jwt from "jsonwebtoken";
+import { makeTokenVerifier } from "./tokenVerify.js";
 import { applyViewerComment } from "./viewerComments.js";
 import { guardClientComments } from "./serverOnlyMetadata.js";
 
@@ -222,7 +222,9 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
 // cut off at the first re-check after it expired. The client sends a fresh token as a stateless
 // message `{"type":"token","token":"<jwt>"}`; it replaces the stored one only if it is validly
 // signed, unexpired and belongs to the SAME user. Django still decides access on the next re-check.
-export function renewConnectionToken({ connection, payload, secret, logger }) {
+// `verifyToken` is the same HS256/RS256 verifier the connection opened with (tokenVerify.js,
+// MIP-2243); without one, `secret` verifies HS256 only.
+export function renewConnectionToken({ connection, payload, secret, verifyToken, logger }) {
     let message;
     try {
         message = JSON.parse(payload);
@@ -233,7 +235,8 @@ export function renewConnectionToken({ connection, payload, secret, logger }) {
     const context = connection && connection.context;
     if (!context || !context.userId) return false;
     try {
-        const decoded = jwt.verify(message.token, secret, { algorithms: ["HS256"] });
+        const verify = verifyToken || makeTokenVerifier({ secret });
+        const decoded = verify(message.token);
         if (decoded.user_id !== context.userId) {
             logger.warn(`token renewal for another user refused user=${context.userId}`);
             return false;
@@ -250,6 +253,8 @@ export function renewConnectionToken({ connection, payload, secret, logger }) {
 // runs the re-check now (tests; the timer runs it every `recheckMs`).
 export function accessHooks({
     secret,
+    publicKey = "",
+    acceptHs256 = true,
     djangoBaseUrl,
     recheckMs,
     logger,
@@ -267,6 +272,8 @@ export function accessHooks({
     const askDjangoToOpen = (documentName, token) =>
         checkAccessForOpen({ baseUrl: djangoBaseUrl, documentName, token, delaysMs: openRetryDelaysMs });
     let recheck = null;
+    // HS256 (`secret`) and RS256 (`publicKey`) both verify during the MIP-2243 transition.
+    const verifyToken = makeTokenVerifier({ secret, publicKey, acceptHs256 });
 
     const hooks = {
         // Runs PER DOCUMENT, not per socket: Hocuspocus keys its hook payloads
@@ -290,7 +297,7 @@ export function accessHooks({
 
             let decoded;
             try {
-                decoded = jwt.verify(token, secret, { algorithms: ["HS256"] });
+                decoded = verifyToken(token);
             } catch {
                 throw new Error("Invalid or expired token");
             }
@@ -328,7 +335,7 @@ export function accessHooks({
         },
 
         async onStateless({ connection, payload }) {
-            renewConnectionToken({ connection, payload, secret, logger });
+            renewConnectionToken({ connection, payload, verifyToken, logger });
         },
 
         // A viewer may still comment (viewerComments.js). Their connection is

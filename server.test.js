@@ -30,10 +30,17 @@ test("refuses to start without PG_PASSWORD (no 'postgres' fallback)", () => {
     assert.match(r.stdout + r.stderr, /PG_PASSWORD is unset/);
 });
 
-test("refuses to start without JWT_SECRET", () => {
+test("refuses to start with no way to verify a token", () => {
     const r = boot({ PG_PASSWORD: "x" });
     assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /JWT_SECRET is unset/);
+    assert.match(r.stdout + r.stderr, /no way to verify client tokens/);
+});
+
+// MIP-2243: a secret alone is not enough once the HS256 window is closed.
+test("refuses to start with JWT_ACCEPT_HS256=false and no JWT_PUBLIC_KEY", () => {
+    const r = boot({ PG_PASSWORD: "x", JWT_SECRET: "x", JWT_ACCEPT_HS256: "false" });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout + r.stderr, /no way to verify client tokens/);
 });
 
 // MIP-621: the api's body push has its own secret, never the user-token key.

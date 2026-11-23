@@ -7,6 +7,7 @@
 import { test, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import crypto from "node:crypto";
 import { Hocuspocus } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
 import { HocuspocusProvider, HocuspocusProviderWebsocket, WebSocketStatus } from "@hocuspocus/provider";
@@ -31,6 +32,7 @@ import {
     renewConnectionToken,
 } from "./access.js";
 import { isCommentOnlyUpdate } from "./viewerComments.js";
+import { makeTokenVerifier } from "./tokenVerify.js";
 
 const SECRET = "test-shared-secret";
 const FRAGMENT = "document-store";
@@ -1020,4 +1022,21 @@ test("a renewal for another user, a forged one and an expired one are refused", 
     assert.equal(renewConnectionToken({ connection, payload: "not json", secret: SECRET, logger }), false);
     assert.equal(connection.context.token, "old");
     assert.equal(warnings.length, 1);
+});
+
+test("a renewal is checked by the same HS256/RS256 verifier the connection opened with (MIP-2243)", () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "pem" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const verifyToken = makeTokenVerifier({ publicKey, acceptHs256: false });
+    const connection = { context: { userId: "u", token: "old" } };
+    const logger = { warn: () => {} };
+    const send = (token) =>
+        renewConnectionToken({ connection, payload: JSON.stringify({ type: "token", token }), verifyToken, logger });
+    assert.equal(send(jwt.sign({ user_id: "u" }, SECRET, { expiresIn: 600 })), false);
+    const fresh = jwt.sign({ user_id: "u" }, privateKey, { algorithm: "RS256", expiresIn: 600 });
+    assert.equal(send(fresh), true);
+    assert.equal(connection.context.token, fresh);
 });
