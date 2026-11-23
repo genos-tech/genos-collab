@@ -1,6 +1,6 @@
 [build]
 builder = "NIXPACKS"
-buildCommand = "npm ci --omit=dev"
+buildCommand = "npm ci --omit=dev --ignore-scripts"
 
 [deploy]
 startCommand = "node server.js"

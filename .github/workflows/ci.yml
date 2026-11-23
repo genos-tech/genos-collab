@@ -80,7 +80,7 @@ jobs:
           cache-dependency-path: package-lock.json
       # Lockfile is committed, so use `npm ci` (clean, reproducible install from
       # package-lock.json) + setup-node's npm cache.
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: Syntax check entry point
         run: node --check server.js
       - name: Tests

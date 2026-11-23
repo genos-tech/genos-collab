@@ -331,7 +331,7 @@ The [`Dockerfile`](Dockerfile) is `node:22-slim` and exposes port `8891`.
 
 Configured by [`railway.toml`](railway.toml):
 
-- **Builder:** Nixpacks — `npm ci --omit=dev`
+- **Builder:** Nixpacks — `npm ci --omit=dev --ignore-scripts`
 - **Start:** `node server.js`
 - **Health check:** `/` (120s timeout). It answers only once Postgres is
   reachable, so a deploy that can't connect keeps the previous one serving.
