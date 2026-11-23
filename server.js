@@ -10,6 +10,7 @@ import { CREATE_THREAD_PATH, handleCreateThread } from "./threadsCreate.js";
 import { EDIT_BLOCK_PATH, READ_BLOCKS_PATH, handleEditBlock, handleReadBlocks } from "./blockEdit.js";
 import { FORGET_DOCUMENT_PATH, handleForgetDocument } from "./documentForget.js";
 import { accessHooks } from "./access.js";
+import { limitsFromEnv, withFloodLimits } from "./floodLimits.js";
 import { isPrivateHost, pgSslConfig } from "./transport.js";
 
 const { Pool } = pg;
@@ -151,12 +152,18 @@ const server = new Hocuspocus({
 
     // Who may open which document, read-only or not, and the re-check that
     // keeps an open connection to what Django currently allows (access.js).
-    ...accessHooks({
-        secret: JWT_SECRET,
-        djangoBaseUrl: DJANGO_BASE_URL,
-        recheckMs: ACCESS_RECHECK_MS,
-        logger,
-    }).hooks,
+    //
+    // Wrapped in the flood limits (floodLimits.js, MIP-2233): connection attempts
+    // per address, the size of one message, and the stored size of one document.
+    ...withFloodLimits(
+        accessHooks({
+            secret: JWT_SECRET,
+            djangoBaseUrl: DJANGO_BASE_URL,
+            recheckMs: ACCESS_RECHECK_MS,
+            logger,
+        }).hooks,
+        { limits: limitsFromEnv(process.env, logger), logger },
+    ),
 
     // genos-api's server-side body write (MIP-694, see bodyReplace.js).
     // Hocuspocus answers every plain HTTP request with "200 OK" unless a
