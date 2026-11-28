@@ -1,8 +1,7 @@
 // No dependency install scripts, on any install path (MIP-2269).
 //
-// Railway builds this service with Nixpacks: its own install phase is `npm ci`,
-// and the build command it stores may or may not carry `--ignore-scripts`.
-// `.npmrc` covers both. If a dependency ever starts to need its script, the
+// Railway builds this service from the Dockerfile (MIP-2635), which passes
+// `--ignore-scripts`; `.npmrc` covers every other install in the repo. If a dependency ever starts to need its script, the
 // second test fails here instead of in a deploy.
 
 import { test } from "node:test";
