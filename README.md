@@ -333,9 +333,10 @@ The [`Dockerfile`](Dockerfile) is `node:22-slim` and exposes port `8891`.
 
 Configured by [`railway.toml`](railway.toml):
 
-- **Builder:** Nixpacks — `npm ci --omit=dev --ignore-scripts`
+- **Builder:** the [`Dockerfile`](Dockerfile), base image pinned by digest.
+  Railway uses it although `railway.toml` names Nixpacks (MIP-2635)
 - **Install scripts:** off for every npm command in this repo (`.npmrc`,
-  `ignore-scripts=true`), including Nixpacks' own `npm ci` (MIP-2269).
+  `ignore-scripts=true`), including any `npm ci` a builder adds itself (MIP-2269).
   `installScripts.test.js` fails if a locked package starts to declare one.
 - **Start:** `node server.js`
 - **Health check:** `/` (120s timeout). It answers only once Postgres is

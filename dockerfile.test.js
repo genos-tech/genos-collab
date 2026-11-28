@@ -67,3 +67,11 @@ test("the check follows imports: it knows the files the server pulls in", () => 
 test("every file in the COPY list exists", () => {
     for (const file of copied) assert.ok(existsSync(path.join(root, file)), `${file} is copied but does not exist`);
 });
+
+// Railway builds this service from this Dockerfile (MIP-2635), so the base image is what
+// production runs on: it stays pinned by digest (MIP-2269).
+test("every base image is pinned by digest", () => {
+    const froms = dockerfile.split("\n").filter((line) => line.startsWith("FROM "));
+    assert.ok(froms.length > 0);
+    for (const line of froms) assert.match(line, /@sha256:[0-9a-f]{64}(\s|$)/);
+});
