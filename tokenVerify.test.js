@@ -108,5 +108,11 @@ test("JWT_EXTRA_PUBLIC_KEYS holds public keys and nothing else", () => {
     for (const bad of [PRIV, "nonsense", PUB + "tail", PUB + PRIV]) {
         assert.throws(() => parsePublicKeys(bad), /public keys only/);
     }
+    const { publicKey: EC_PUB } = crypto.generateKeyPairSync("ec", {
+        namedCurve: "P-256",
+        publicKeyEncoding: { type: "spki", format: "pem" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    assert.throws(() => parsePublicKeys(EC_PUB), /RSA keys only/);
     assert.throws(() => parsePublicKeys("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"));
 });

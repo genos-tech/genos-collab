@@ -35,7 +35,9 @@ export function parsePublicKeys(value) {
     if (!blocks.length || text.replace(PEM_BLOCK, "").replace(/[\s,]/g, "")) {
         throw new Error("JWT_EXTRA_PUBLIC_KEYS must hold PEM public keys only");
     }
-    for (const block of blocks) createPublicKey(block);
+    for (const block of blocks) {
+        if (createPublicKey(block).asymmetricKeyType !== "rsa") throw new Error("JWT_EXTRA_PUBLIC_KEYS must hold RSA keys only");
+    }
     return blocks;
 }
 
