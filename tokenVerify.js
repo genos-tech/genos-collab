@@ -9,9 +9,10 @@
 // allowed, so a token can never pick a weaker check:
 //   HS256  needs `secret` and `acceptHs256` (default on; set JWT_ACCEPT_HS256=false at the end
 //          of the window, and a token forged with the old shared secret is refused)
-//   RS256  needs `publicKey` (PEM). The public key is never used as an HMAC secret.
+//   RS256  needs `publicKey` (PEM); `extraPublicKeys` verify too, during a rotation. The public key is never used as an HMAC secret.
 // Anything else (`none`, HS512, ...) is refused.
 
+import { createPublicKey } from "node:crypto";
 import jwt from "jsonwebtoken";
 
 export function normalizePem(value) {
@@ -23,8 +24,26 @@ export function parseBoolDefaultTrue(value) {
     return !["0", "false", "no", "off"].includes(String(value ?? "true").trim().toLowerCase());
 }
 
-export function makeTokenVerifier({ secret = "", publicKey = "", acceptHs256 = true } = {}) {
+const PEM_BLOCK = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/g;
+
+// The PEM public keys in one variable, one after the other (JWT_EXTRA_PUBLIC_KEYS, MIP-2687):
+// they only verify, so rotating the api's key pair disconnects nobody. Throws on anything else.
+export function parsePublicKeys(value) {
+    const text = normalizePem(value);
+    if (!text) return [];
+    const blocks = text.match(PEM_BLOCK) ?? [];
+    if (!blocks.length || text.replace(PEM_BLOCK, "").replace(/[\s,]/g, "")) {
+        throw new Error("JWT_EXTRA_PUBLIC_KEYS must hold PEM public keys only");
+    }
+    for (const block of blocks) {
+        if (createPublicKey(block).asymmetricKeyType !== "rsa") throw new Error("JWT_EXTRA_PUBLIC_KEYS must hold RSA keys only");
+    }
+    return blocks;
+}
+
+export function makeTokenVerifier({ secret = "", publicKey = "", acceptHs256 = true, extraPublicKeys = "" } = {}) {
     const pem = normalizePem(publicKey);
+    const publicKeys = [...(pem ? [pem] : []), ...parsePublicKeys(extraPublicKeys)];
     const hsSecret = acceptHs256 ? secret || "" : "";
     if (!hsSecret && !pem) {
         throw new Error("no way to verify a token: set JWT_PUBLIC_KEY, or JWT_SECRET with JWT_ACCEPT_HS256 on");
@@ -36,7 +55,15 @@ export function makeTokenVerifier({ secret = "", publicKey = "", acceptHs256 = t
             return jwt.verify(token, hsSecret, { algorithms: ["HS256"] });
         }
         if (alg === "RS256" && pem) {
-            return jwt.verify(token, pem, { algorithms: ["RS256"] });
+            for (const key of publicKeys.slice(0, -1)) {
+                try {
+                    return jwt.verify(token, key, { algorithms: ["RS256"] });
+                } catch (error) {
+                    // Only a wrong signature may try the next key; an expired token is final.
+                    if (error.message !== "invalid signature") throw error;
+                }
+            }
+            return jwt.verify(token, publicKeys.at(-1), { algorithms: ["RS256"] });
         }
         throw new Error("token algorithm not accepted");
     };

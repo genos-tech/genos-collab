@@ -31,6 +31,8 @@ const JWT_SECRET = process.env.JWT_SECRET || "";
 // key (PEM, `\n` escapes accepted). While the api still signs HS256 (the transition window) the
 // shared secret verifies too; JWT_ACCEPT_HS256=false ends the window and refuses HS256.
 const JWT_PUBLIC_KEY = normalizePem(process.env.JWT_PUBLIC_KEY || "");
+// Verify-only keys while the api's key pair is rotated (MIP-2687).
+const JWT_EXTRA_PUBLIC_KEYS = process.env.JWT_EXTRA_PUBLIC_KEYS || "";
 const JWT_ACCEPT_HS256 = parseBoolDefaultTrue(process.env.JWT_ACCEPT_HS256);
 if (!(JWT_PUBLIC_KEY || (JWT_SECRET && JWT_ACCEPT_HS256))) {
     logger.error(
@@ -164,6 +166,7 @@ const server = new Hocuspocus({
         accessHooks({
             secret: JWT_SECRET,
             publicKey: JWT_PUBLIC_KEY,
+            extraPublicKeys: JWT_EXTRA_PUBLIC_KEYS,
             acceptHs256: JWT_ACCEPT_HS256,
             djangoBaseUrl: DJANGO_BASE_URL,
             recheckMs: ACCESS_RECHECK_MS,

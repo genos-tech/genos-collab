@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
-import { makeTokenVerifier, normalizePem, parseBoolDefaultTrue } from "./tokenVerify.js";
+import { makeTokenVerifier, normalizePem, parseBoolDefaultTrue, parsePublicKeys } from "./tokenVerify.js";
 
 const SECRET = "shared-secret-for-tests";
 const rsa = () =>
@@ -12,7 +12,8 @@ const rsa = () =>
         privateKeyEncoding: { type: "pkcs8", format: "pem" },
     });
 const { publicKey: PUB, privateKey: PRIV } = rsa();
-const { privateKey: OTHER_PRIV } = rsa();
+const { publicKey: OTHER_PUB, privateKey: OTHER_PRIV } = rsa();
+const { privateKey: THIRD_PRIV } = rsa();
 
 const hs = (claims = { user_id: "u1" }) => jwt.sign(claims, SECRET, { algorithm: "HS256" });
 const rs = (claims = { user_id: "u1" }, key = PRIV) => jwt.sign(claims, key, { algorithm: "RS256" });
@@ -81,4 +82,37 @@ test("PEM with literal backslash-n and the boolean parser", () => {
     assert.equal(parseBoolDefaultTrue("false"), false);
     assert.equal(parseBoolDefaultTrue("OFF"), false);
     assert.equal(parseBoolDefaultTrue("true"), true);
+});
+
+test("a key rotation disconnects nobody: the extra public key verifies too (MIP-2687)", () => {
+    for (const keys of [
+        { publicKey: PUB, extraPublicKeys: OTHER_PUB },
+        { publicKey: OTHER_PUB, extraPublicKeys: PUB },
+    ]) {
+        const verify = makeTokenVerifier({ ...keys, acceptHs256: false });
+        assert.equal(verify(rs()).user_id, "u1");
+        assert.equal(verify(rs({ user_id: "u2" }, OTHER_PRIV)).user_id, "u2");
+        assert.throws(() => verify(rs({ user_id: "u1" }, THIRD_PRIV)), /invalid signature/);
+        assert.throws(() => verify(hs()), /not accepted/);
+        assert.throws(() => verify(rs({ user_id: "u1", exp: 1 })), /expired/);
+        for (const pem of [PUB, OTHER_PUB]) {
+            assert.throws(() => verify(jwt.sign({ user_id: "u1" }, pem, { algorithm: "HS256" })), /not accepted/);
+        }
+    }
+});
+
+test("JWT_EXTRA_PUBLIC_KEYS holds public keys and nothing else", () => {
+    assert.deepEqual(parsePublicKeys(""), []);
+    assert.equal(parsePublicKeys(PUB + OTHER_PUB).length, 2);
+    assert.equal(parsePublicKeys((PUB + OTHER_PUB).replace(/\n/g, "\\n")).length, 2);
+    for (const bad of [PRIV, "nonsense", PUB + "tail", PUB + PRIV]) {
+        assert.throws(() => parsePublicKeys(bad), /public keys only/);
+    }
+    const { publicKey: EC_PUB } = crypto.generateKeyPairSync("ec", {
+        namedCurve: "P-256",
+        publicKeyEncoding: { type: "spki", format: "pem" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    assert.throws(() => parsePublicKeys(EC_PUB), /RSA keys only/);
+    assert.throws(() => parsePublicKeys("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"));
 });
