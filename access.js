@@ -254,6 +254,7 @@ export function renewConnectionToken({ connection, payload, secret, verifyToken,
 export function accessHooks({
     secret,
     publicKey = "",
+    extraPublicKeys = "",
     acceptHs256 = true,
     djangoBaseUrl,
     recheckMs,
@@ -273,7 +274,7 @@ export function accessHooks({
         checkAccessForOpen({ baseUrl: djangoBaseUrl, documentName, token, delaysMs: openRetryDelaysMs });
     let recheck = null;
     // HS256 (`secret`) and RS256 (`publicKey`) both verify during the MIP-2243 transition.
-    const verifyToken = makeTokenVerifier({ secret, publicKey, acceptHs256 });
+    const verifyToken = makeTokenVerifier({ secret, publicKey, acceptHs256, extraPublicKeys });
 
     const hooks = {
         // Runs PER DOCUMENT, not per socket: Hocuspocus keys its hook payloads
