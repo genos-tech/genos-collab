@@ -76,28 +76,67 @@ export async function checkAccess({ baseUrl, documentName, token, fetchImpl = fe
             signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
         });
     } catch (err) {
-        return {
-            allow: null,
-            detail:
-                err?.name === "TimeoutError"
-                    ? `timed out after ${timeoutMs}ms`
-                    : `fetch failed: ${err?.cause?.code ?? err?.message}`,
-        };
+        return { allow: null, detail: noAnswerDetail(err, timeoutMs) };
     }
-    if (res.status === 200) {
-        const body = await res.json().catch(() => undefined);
+    const body = res.status === 200 ? await res.json().catch(() => undefined) : undefined;
+    return verdictFrom(res.status, body);
+}
+
+// The api's cap on one batch (`MAX_BATCH_DOCUMENTS`, genos-api).
+export const BATCH_SIZE = 100;
+// A batch the api never answers must not hold the sweep forever.
+export const BATCH_TIMEOUT_MS = 20_000;
+
+// The re-check's question about many documents of ONE token, in one request
+// (MIP-2735). Resolves to a Map of document name → the same verdict
+// `checkAccess` gives, or to null when the batch route can't be used (an api
+// without it, or an answer this doesn't understand): ask one by one then.
+export async function checkAccessBatch({ baseUrl, documentNames, token, fetchImpl = fetch, timeoutMs = BATCH_TIMEOUT_MS }) {
+    const all = (verdict) => new Map(documentNames.map((name) => [name, verdict]));
+    let res;
+    try {
+        res = await fetchImpl(`${baseUrl}/collab/access/check/batch/`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ document_names: documentNames }),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+    } catch (err) {
+        return all({ allow: null, detail: noAnswerDetail(err, timeoutMs) });
+    }
+    if (res.status === 401) return all({ allow: false, ...Unauthorized });
+    if (res.status === 429 || res.status >= 500) return all({ allow: null, detail: `status=${res.status}` });
+    if (res.status !== 200) return null;
+    const results = (await res.json().catch(() => undefined))?.results;
+    if (!results || typeof results !== "object") return null;
+    return new Map(
+        documentNames.map((name) => {
+            const entry = Object.hasOwn(results, name) ? results[name] : undefined;
+            return [name, verdictFrom(entry?.status, entry?.body)];
+        }),
+    );
+}
+
+function noAnswerDetail(err, timeoutMs) {
+    return err?.name === "TimeoutError"
+        ? `timed out after ${timeoutMs}ms`
+        : `fetch failed: ${err?.cause?.code ?? err?.message}`;
+}
+
+// Django's status (and, for a 200, its body) for one document, as a verdict.
+function verdictFrom(status, body) {
+    if (status === 200) {
         const archived = archivedFor(body);
         return { allow: true, readOnly: archived || readOnlyFor(body), archived };
     }
-    if (res.status === 401) {
-        // Expired or revoked token. 4401 also tells the provider not to retry
-        // with it; the client reconnects once it holds a fresh one.
-        return { allow: false, ...Unauthorized };
-    }
-    if (res.status === 400 || res.status === 403 || res.status === 404) {
-        return { allow: false, ...Forbidden };
-    }
-    return { allow: null, detail: `status=${res.status}` };
+    // Expired or revoked token. 4401 also tells the provider not to retry
+    // with it; the client reconnects once it holds a fresh one.
+    if (status === 401) return { allow: false, ...Unauthorized };
+    if (status === 400 || status === 403 || status === 404) return { allow: false, ...Forbidden };
+    return { allow: null, detail: `status=${status}` };
 }
 
 // `checkAccess` for opening a document: a no-answer is asked again after each
@@ -132,8 +171,29 @@ const SWEEP_CONCURRENCY = 8;
 //     document, every minute, for as long as Django took to come back.
 // Direct connections (bodyReplace.js) aren't in `getConnections()`, so the
 // server's own writes are never re-checked.
-export function startAccessRecheck({ instance, check, intervalMs, logger }) {
+export function startAccessRecheck({ instance, check, checkMany, intervalMs, logger }) {
     let running = false;
+
+    // The verdicts by `documentName\ntoken`, for every pair a batch answered.
+    async function askInBatches(queue) {
+        const byToken = new Map(); // token → its document names
+        for (const { document, connection } of queue) {
+            const token = connection.context?.token;
+            if (!token) continue;
+            if (!byToken.has(token)) byToken.set(token, new Set());
+            byToken.get(token).add(document.name);
+        }
+        const answered = new Map();
+        // One batch at a time: the sweep is background work for the api.
+        for (const [token, names] of byToken) {
+            const all = [...names];
+            for (let i = 0; i < all.length; i += BATCH_SIZE) {
+                const verdicts = await checkMany(all.slice(i, i + BATCH_SIZE), token);
+                for (const [name, verdict] of verdicts ?? []) answered.set(`${name}\n${token}`, verdict);
+            }
+        }
+        return answered;
+    }
 
     async function sweep() {
         if (running) return; // the previous sweep is still waiting on Django
@@ -145,6 +205,9 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
                     queue.push({ document, connection });
                 }
             }
+            // One request per token for all of its documents (MIP-2735). A
+            // token the batch route can't answer is asked one by one below.
+            const batched = checkMany ? await askInBatches(queue) : new Map();
             // Two tabs of one user on one document share a token: ask once.
             const verdicts = new Map();
             const noAnswer = new Map(); // detail → checks that got no answer
@@ -153,7 +216,7 @@ export function startAccessRecheck({ instance, check, intervalMs, logger }) {
                 if (!verdicts.has(key)) {
                     verdicts.set(
                         key,
-                        Promise.resolve(check(documentName, token)).then((verdict) => {
+                        Promise.resolve(batched.get(key) ?? check(documentName, token)).then((verdict) => {
                             if (verdict.allow === null) {
                                 const detail = verdict.detail ?? "unknown";
                                 noAnswer.set(detail, (noAnswer.get(detail) ?? 0) + 1);
@@ -272,6 +335,8 @@ export function accessHooks({
     // Opening is where a person is waiting, so it asks again (MIP-921).
     const askDjangoToOpen = (documentName, token) =>
         checkAccessForOpen({ baseUrl: djangoBaseUrl, documentName, token, delaysMs: openRetryDelaysMs });
+    const askDjangoMany = (documentNames, token) =>
+        checkAccessBatch({ baseUrl: djangoBaseUrl, documentNames, token });
     let recheck = null;
     // HS256 (`secret`) and RS256 (`publicKey`) both verify during the MIP-2243 transition.
     const verifyToken = makeTokenVerifier({ secret, publicKey, acceptHs256, extraPublicKeys });
@@ -367,7 +432,13 @@ export function accessHooks({
 
         // Re-check open connections while the server is up.
         async onListen({ instance }) {
-            recheck = startAccessRecheck({ instance, check: askDjango, intervalMs: recheckMs, logger });
+            recheck = startAccessRecheck({
+                instance,
+                check: askDjango,
+                checkMany: askDjangoMany,
+                intervalMs: recheckMs,
+                logger,
+            });
         },
 
         async onDestroy() {

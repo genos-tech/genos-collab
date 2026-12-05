@@ -94,7 +94,10 @@ and reconnects.
    document used to be the only check, so somebody removed from a project
    or a note's share list kept access until they closed the tab. Every
    `ACCESS_RECHECK_MS` (default 60 s) each open connection is asked about
-   again (one Django call per document and token, at most 8 in flight):
+   again: one `POST collab/access/check/batch/` per token, naming all its
+   documents (100 a request, one request at a time; MIP-2735). An api without
+   that route is asked once per document and token, at most 8 in flight. Each
+   document's answer is the same either way:
    - **refused** → closed with `4403 Forbidden`, or `4401 Unauthorized` for
      an expired token (the provider then stops retrying with it);
    - **role changed** → `readOnly` follows it in place, no reconnect;

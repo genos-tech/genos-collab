@@ -24,6 +24,8 @@ import {
     OPEN_RETRY_DELAYS_MS,
     accessHooks,
     checkAccess,
+    checkAccessBatch,
+    BATCH_SIZE,
     checkAccessForOpen,
     readOnlyFor,
     archivedFor,
@@ -53,6 +55,7 @@ const django = new Map();
 const djangoCalls = [];
 let djangoRequests = 0; // including the ones Django refused as unauthenticated
 let djangoServer;
+let batchRoute = true; // false: an api that predates the batch route
 let djangoUrl;
 
 const stored = new Map();
@@ -77,7 +80,23 @@ before(async () => {
                 res.writeHead(401).end();
                 return;
             }
-            const { document_name } = JSON.parse(raw);
+            const { document_name, document_names } = JSON.parse(raw);
+            if (document_names) {
+                // The batched re-check: the same table, one entry per name.
+                if (!batchRoute) return res.writeHead(404).end();
+                const results = {};
+                for (const name of document_names) {
+                    const key = `${name} ${userId}`;
+                    djangoCalls.push(key);
+                    let entry = django.has(key) ? django.get(key) : { status: 403 };
+                    if (Array.isArray(entry)) entry = entry.length > 1 ? entry.shift() : entry[0];
+                    if (entry === null) return req.socket.destroy();
+                    if (entry.status >= 500) return res.writeHead(entry.status).end();
+                    results[name] = entry;
+                }
+                res.writeHead(200, { "Content-Type": "application/json" });
+                return res.end(JSON.stringify({ results }));
+            }
             const key = `${document_name} ${userId}`;
             djangoCalls.push(key);
             let answer = django.has(key) ? django.get(key) : { status: 403 };
@@ -137,6 +156,7 @@ after(async () => {
 const openTabs = new Set();
 
 beforeEach(() => {
+    batchRoute = true;
     django.clear();
     djangoCalls.length = 0;
     djangoRequests = 0;
@@ -682,6 +702,84 @@ test("a Django outage keeps open connections as they are", async () => {
     assert.equal(connection.readOnly, false);
     assert.deepEqual(tab.events.closes, []);
     tab.close();
+});
+
+test("a sweep asks once for all of a token's documents, and still cuts off the revoked one", async () => {
+    const kept = seedNote();
+    const lost = seedNote();
+    grant(kept, "u", 2);
+    grant(lost, "u", 2);
+    const token = jwt.sign({ user_id: "u" }, SECRET);
+    const a = await open(kept, "u");
+    const b = await open(lost, "u");
+    for (const name of [kept, lost]) {
+        for (const connection of server.documents.get(name).getConnections()) connection.context.token = token;
+    }
+    django.set(`${lost} u`, { status: 404 });
+    djangoRequests = 0;
+    await recheck.sweep();
+    assert.equal(djangoRequests, 1);
+    await until("the revoked document to close", () => b.events.closes.includes(4403));
+    assert.deepEqual(a.events.closes, []);
+    a.close();
+    b.close();
+});
+
+test("an api without the batch route is asked one by one", async () => {
+    const name = seedNote();
+    grant(name, "u", 2);
+    const tab = await open(name, "u");
+    batchRoute = false;
+    django.set(`${name} u`, { status: 403 });
+    djangoRequests = 0;
+    await recheck.sweep();
+    await until("the connection to close", () => tab.events.closes.includes(4403));
+    assert.equal(djangoRequests, 2, "the batch, then the single check");
+    tab.close();
+});
+
+test("a batch's verdicts: refused, unanswered, unusable", async () => {
+    const ask = (response) =>
+        checkAccessBatch({
+            baseUrl: "http://x",
+            documentNames: ["a:1", "b:2"],
+            token: "t",
+            fetchImpl: async () => response(),
+        });
+    const all = async (response) => [...(await ask(response)).values()].map((v) => v.allow);
+    assert.deepEqual(await all(() => new Response("", { status: 401 })), [false, false]);
+    assert.deepEqual(await all(() => new Response("", { status: 502 })), [null, null]);
+    assert.deepEqual(await all(() => new Response("", { status: 429 })), [null, null]);
+    for (const status of [400, 403, 404]) {
+        assert.equal(await ask(() => new Response("", { status })), null, String(status));
+    }
+    assert.equal(await ask(() => new Response("<html>", { status: 200 })), null);
+    // A name the answer leaves out is no answer, never an allow.
+    const partial = await ask(() => Response.json({ results: { "a:1": { status: 200, body: { role_id: 3 } } } }));
+    assert.deepEqual(partial.get("a:1"), { allow: true, readOnly: true, archived: false });
+    assert.equal(partial.get("b:2").allow, null);
+    const archived = await ask(() => Response.json({ results: { "a:1": { status: 200, body: { role_id: 1, archived: true } } } }));
+    assert.deepEqual(archived.get("a:1"), { allow: true, readOnly: true, archived: true });
+});
+
+test("more documents than one batch holds are split", async () => {
+    const names = Array.from({ length: BATCH_SIZE + 5 }, (_, i) => `task-body:${i + 1}`);
+    const { instance } = fakeInstance(names);
+    for (const document of instance.documents.values()) {
+        const [connection] = document.getConnections();
+        connection.context.token = "one";
+        document.getConnections = () => [connection];
+    }
+    const sizes = [];
+    const checkMany = async (documentNames) => {
+        sizes.push(documentNames.length);
+        return new Map(documentNames.map((n) => [n, { allow: true, readOnly: false }]));
+    };
+    const check = async () => assert.fail("nothing is asked singly");
+    const sweeper = startAccessRecheck({ instance, check, checkMany, intervalMs: 3_600_000, logger: quiet });
+    await sweeper.sweep();
+    sweeper.stop();
+    assert.deepEqual(sizes, [BATCH_SIZE, 5]);
 });
 
 // A sweep over many documents during a deploy used to log one error per
