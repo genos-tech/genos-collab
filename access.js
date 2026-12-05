@@ -90,7 +90,10 @@ export const BATCH_TIMEOUT_MS = 20_000;
 // The re-check's question about many documents of ONE token, in one request
 // (MIP-2735). Resolves to a Map of document name → the same verdict
 // `checkAccess` gives, or to null when the batch route can't be used (an api
-// without it, or an answer this doesn't understand): ask one by one then.
+// without it, an answer this doesn't understand, or a 500): ask one by one
+// then. A 500 is how one document the api fails on answers for the whole
+// batch, and it must not stop the others being re-checked (MIP-2797). An
+// api that is down or throttling (502/503/504, 429) is not asked again.
 export async function checkAccessBatch({ baseUrl, documentNames, token, fetchImpl = fetch, timeoutMs = BATCH_TIMEOUT_MS }) {
     const all = (verdict) => new Map(documentNames.map((name) => [name, verdict]));
     let res;
@@ -108,7 +111,7 @@ export async function checkAccessBatch({ baseUrl, documentNames, token, fetchImp
         return all({ allow: null, detail: noAnswerDetail(err, timeoutMs) });
     }
     if (res.status === 401) return all({ allow: false, ...Unauthorized });
-    if (res.status === 429 || res.status >= 500) return all({ allow: null, detail: `status=${res.status}` });
+    if (res.status === 429 || res.status > 500) return all({ allow: null, detail: `status=${res.status}` });
     if (res.status !== 200) return null;
     const results = (await res.json().catch(() => undefined))?.results;
     if (!results || typeof results !== "object") return null;
