@@ -738,6 +738,29 @@ test("an api without the batch route is asked one by one", async () => {
     tab.close();
 });
 
+test("one document the api fails on does not leave the user's others unanswered (MIP-2797)", async () => {
+    const [broken, lost, kept] = [seedNote(), seedNote(), seedNote()];
+    const token = jwt.sign({ user_id: "u" }, SECRET);
+    const tabs = [];
+    for (const name of [broken, lost, kept]) {
+        grant(name, "u", 2);
+        tabs.push(await open(name, "u"));
+        for (const connection of server.documents.get(name).getConnections()) connection.context.token = token;
+    }
+    const [a, b, c] = tabs;
+    django.set(`${broken} u`, { status: 500 }); // the batch route answers 500 as a whole
+    django.set(`${lost} u`, { status: 404 });
+    grant(kept, "u", 3);
+    djangoRequests = 0;
+    await recheck.sweep();
+    assert.equal(djangoRequests, 4, "the batch, then one single check each");
+    await until("the revoked document to close", () => b.events.closes.includes(4403));
+    assert.equal([...server.documents.get(kept).getConnections()][0].readOnly, true);
+    assert.deepEqual(a.events.closes, []);
+    assert.deepEqual(c.events.closes, []);
+    tabs.forEach((tab) => tab.close());
+});
+
 test("a batch's verdicts: refused, unanswered, unusable", async () => {
     const ask = (response) =>
         checkAccessBatch({
@@ -750,7 +773,8 @@ test("a batch's verdicts: refused, unanswered, unusable", async () => {
     assert.deepEqual(await all(() => new Response("", { status: 401 })), [false, false]);
     assert.deepEqual(await all(() => new Response("", { status: 502 })), [null, null]);
     assert.deepEqual(await all(() => new Response("", { status: 429 })), [null, null]);
-    for (const status of [400, 403, 404]) {
+    assert.deepEqual(await all(() => new Response("", { status: 503 })), [null, null]);
+    for (const status of [400, 403, 404, 500]) {
         assert.equal(await ask(() => new Response("", { status })), null, String(status));
     }
     assert.equal(await ask(() => new Response("<html>", { status: 200 })), null);
