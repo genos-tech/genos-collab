@@ -280,6 +280,9 @@ prefix; forgetting to costs availability, not confidentiality.
 | `COLLAB_CONNECT_BAN_SECONDS` | `120` | How long an address that went over stays refused. |
 | `COLLAB_TRUSTED_PROXY_HOPS` | `1` | Proxies in front of this server (Railway's edge is one). The client address is the `X-Forwarded-For` entry that many places from the right, so a client cannot choose it. `0` = use the socket's own address. |
 
+The image sets `NODE_OPTIONS=--max-old-space-size=384` for a 500 MB container. Change the heap size
+together with the service's memory limit.
+
 > **⚠️ `DJANGO_BASE_URL` on Railway / any non-compose deploy.**
 > The default `http://python:8890/api/v2` only resolves on the docker-compose
 > network (where the Django service is named `python`). Every other deploy
