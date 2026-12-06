@@ -12,6 +12,7 @@ import { FORGET_DOCUMENT_PATH, handleForgetDocument } from "./documentForget.js"
 import { accessHooks } from "./access.js";
 import { normalizePem, parseBoolDefaultTrue } from "./tokenVerify.js";
 import { limitsFromEnv, withFloodLimits } from "./floodLimits.js";
+import { nosniffExtension } from "./securityHeaders.js";
 import { isPrivateHost, pgSslConfig } from "./transport.js";
 
 const { Pool } = pg;
@@ -214,6 +215,7 @@ const server = new Hocuspocus({
     },
 
     extensions: [
+        nosniffExtension,
         new Database({
             async fetch({ documentName }) {
                 const result = await pool.query(
