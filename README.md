@@ -336,10 +336,10 @@ The [`Dockerfile`](Dockerfile) is `node:22-slim` and exposes port `8891`.
 
 ## Deployment (Railway)
 
-Configured by [`railway.toml`](railway.toml):
+Configured on the Railway service (declared in genos-platform `.railway/railway.ts`):
 
 - **Builder:** the [`Dockerfile`](Dockerfile), base image pinned by digest.
-  Railway uses it although `railway.toml` names Nixpacks (MIP-2635)
+  Railway uses it although `.railway/railway.ts` names Nixpacks (MIP-2635)
 - **Install scripts:** off for every npm command in this repo (`.npmrc`,
   `ignore-scripts=true`), including any `npm ci` a builder adds itself (MIP-2269).
   `installScripts.test.js` fails if a locked package starts to declare one.
