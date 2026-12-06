@@ -75,3 +75,9 @@ test("every base image is pinned by digest", () => {
     assert.ok(froms.length > 0);
     for (const line of froms) assert.match(line, /@sha256:[0-9a-f]{64}(\s|$)/);
 });
+
+test("the heap limit is set, below the service's 500 MB", () => {
+    const match = dockerfile.match(/^ENV NODE_OPTIONS=--max-old-space-size=(\d+)$/m);
+    assert.ok(match, "NODE_OPTIONS sets the heap size");
+    assert.ok(Number(match[1]) > 260 && Number(match[1]) < 500);
+});
