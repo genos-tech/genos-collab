@@ -6,7 +6,7 @@ clients connect over WebSocket, edits are merged as Yjs updates, and the
 resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
-- **Runtime:** Node.js 22, ES modules (`"type": "module"`)
+- **Runtime:** Node.js 24, ES modules (`"type": "module"`)
 - **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, [`serverOnlyMetadata.js`](serverOnlyMetadata.js) for comment metadata a browser may not write, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, [`blockEdit.js`](blockEdit.js) for server-side block reads and edits, and [`transport.js`](transport.js) for which connections may be plaintext
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
@@ -335,7 +335,7 @@ docker run -p 8891:8891 \
   genos-collab
 ```
 
-The [`Dockerfile`](Dockerfile) is `node:22-slim` and exposes port `8891`.
+The [`Dockerfile`](Dockerfile) is `node:24-trixie-slim` and exposes port `8891`.
 
 ## Deployment (Railway)
 
