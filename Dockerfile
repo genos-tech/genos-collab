@@ -4,8 +4,8 @@ FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df93
 WORKDIR /app
 # `npm ci` installs exactly what package-lock.json says (MIP-727). The
 # `npm install` this replaces re-resolved every range on each build, so
-# the image could ship versions no one had tested. Same command Railway
-# runs (railway.toml).
+# the image could ship versions no one had tested. Same command as the
+# one stored on the Railway service.
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
 COPY server.js logger.js logRedaction.js bodyReplace.js codeBlockLanguage.js threadsRead.js threadsWrite.js threadsCreate.js blockEdit.js access.js tokenVerify.js viewerComments.js serverOnlyMetadata.js transport.js documentForget.js floodLimits.js orphanSweep.js sweep-orphans.js cron-sweep-orphans.js ./
