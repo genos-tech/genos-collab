@@ -275,7 +275,7 @@ prefix; forgetting to costs availability, not confidentiality.
 | `PG_SSLROOTCERT` | _system CAs_       | Path to a PEM CA bundle for `verify-ca` / `verify-full`.              |
 | `ACCESS_RECHECK_MS` | `60000`         | How often open connections are re-checked with Django. Bounds how long a revoked user keeps a document. |
 | `COLLAB_MAX_UPDATE_BYTES` | `5242880` (5 MiB) | Largest single message a client may send; a bigger one closes that connection (close code 1009) and is logged. `0` = off. |
-| `COLLAB_MAX_DOCUMENT_BYTES` | `26214400` (25 MiB) | Stored size of one document. At the cap, messages that write to it are refused and logged; reading it still works. `0` = off. |
+| `COLLAB_MAX_DOCUMENT_BYTES` | `5242880` (5 MiB) | Stored size of one document. At the cap, messages that write to it are refused and logged (the connection that sent it is closed with code 1009); reading it still works. `0` = off. |
 | `COLLAB_CONNECTS_PER_MINUTE` | `120` | Connection attempts per client address per minute; over it the address is refused for `COLLAB_CONNECT_BAN_SECONDS`. `0` = off. |
 | `COLLAB_CONNECT_BAN_SECONDS` | `120` | How long an address that went over stays refused. |
 | `COLLAB_TRUSTED_PROXY_HOPS` | `1` | Proxies in front of this server (Railway's edge is one). The client address is the `X-Forwarded-For` entry that many places from the right, so a client cannot choose it. `0` = use the socket's own address. |

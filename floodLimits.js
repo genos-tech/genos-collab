@@ -27,7 +27,7 @@ const EMPTY_UPDATE_BYTES = 2;
 
 export const DEFAULTS = {
     maxUpdateBytes: 5 * 1024 * 1024,
-    maxDocumentBytes: 25 * 1024 * 1024,
+    maxDocumentBytes: 5 * 1024 * 1024,
     connectsPerMinute: 120,
     banSeconds: 120,
     trustedProxyHops: 1,
@@ -153,7 +153,7 @@ export function withFloodLimits(hooks, { limits = limitsFromEnv(), logger, now =
     function documentBytes(document, incoming) {
         let entry = sizes.get(document);
         if (!entry) {
-            entry = { bytes: Y.encodeStateAsUpdate(document).length };
+            entry = { bytes: Y.encodeStateAsUpdate(document).length + incoming };
             sizes.set(document, entry);
         } else {
             entry.bytes += incoming; // an over-estimate: deletions and merges shrink it
@@ -190,7 +190,7 @@ export function withFloodLimits(hooks, { limits = limitsFromEnv(), logger, now =
             if (limits.maxDocumentBytes && document && describeMessage(message).writes) {
                 let entry = documentBytes(document, size);
                 if (entry.bytes > limits.maxDocumentBytes) {
-                    entry.bytes = Y.encodeStateAsUpdate(document).length; // exact before refusing
+                    entry.bytes = Y.encodeStateAsUpdate(document).length + size; // exact (plus this message) before refusing
                     if (entry.bytes > limits.maxDocumentBytes) {
                         logger?.warn(
                             `write refused: document is ${entry.bytes} bytes, over the ${limits.maxDocumentBytes}-byte limit doc=${documentName}`,

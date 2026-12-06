@@ -198,3 +198,46 @@ test("connection attempts past the per-address limit are refused with a logged r
     }
     await strict.destroy();
 });
+
+// --- default document cap (5 MiB) -------------------------------------------
+
+test("the default document cap is 5 MiB and the environment still overrides it", () => {
+    assert.equal(DEFAULTS.maxDocumentBytes, 5 * 1024 * 1024);
+    assert.equal(limitsFromEnv({}).maxDocumentBytes, 5 * 1024 * 1024);
+    assert.equal(limitsFromEnv({ COLLAB_MAX_DOCUMENT_BYTES: "26214400" }).maxDocumentBytes, 26214400);
+    assert.equal(limitsFromEnv({ COLLAB_MAX_DOCUMENT_BYTES: "0" }).maxDocumentBytes, 0);
+});
+
+test("with the default cap, a document just under 5 MiB takes writes and one just over refuses them", async () => {
+    const warnings = [];
+    const log = { warn: (m) => warnings.push(m), info() {}, error() {} };
+    const big = new Hocuspocus({
+        port: 0,
+        quiet: true,
+        debounce: 0,
+        timeout: 20000,
+        ...withFloodLimits({}, { limits: { ...DEFAULTS, connectsPerMinute: 1000 }, logger: log }),
+    });
+    await big.listen();
+    const socket = new HocuspocusProviderWebsocket({
+        url: `ws://127.0.0.1:${big.address.port}`,
+        WebSocketPolyfill: WebSocket,
+    });
+    const provider = new HocuspocusProvider({ websocketProvider: socket, name: "note:cap5", document: new Y.Doc() });
+    await until("sync", () => provider.isSynced, 10000);
+    const MiB = 1024 * 1024;
+    const text = provider.document.getText("t");
+    // two chunks, each under the 5 MiB message limit: about 4.6 MiB in total, under the cap
+    text.insert(0, "a".repeat(2.3 * MiB));
+    await new Promise((r) => setTimeout(r, 300));
+    text.insert(0, "b".repeat(2.3 * MiB));
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(warnings.filter((w) => /write refused/.test(w)).length, 0, "under the cap: nothing refused");
+    // a further 1 MiB would take it past 5 MiB: that write is refused
+    text.insert(0, "c".repeat(1 * MiB));
+    await until("a document refusal", () => warnings.some((w) => /write refused: document is/.test(w)), 10000);
+    assert.match(warnings.join("\n"), new RegExp(`over the ${5 * MiB}-byte limit`));
+    provider.destroy();
+    socket.destroy();
+    await big.destroy();
+});
