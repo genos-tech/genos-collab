@@ -112,6 +112,27 @@ jobs:
           node-version: 24
       - run: npm audit --omit=dev
 
+  # Free static analysis (code scanning needs a paid plan on a private repo).
+  # Report-only: without `--error` findings are printed and the job stays green;
+  # it fails only when the scan itself cannot run. Test files are left out (they
+  # sign tokens with throwaway values). The image is pinned by digest; the rule
+  # packs come from the Semgrep registry at run time.
+  static-analysis:
+    name: semgrep (report-only)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Scan
+        env:
+          # semgrep/semgrep:1.188.0
+          SEMGREP_IMAGE: semgrep/semgrep@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/javascript --config p/nodejs \
+            --exclude '*.test.js' --metrics=off --disable-version-check
+
   # Build + deploy to GCP Cloud Run on merge to main, gated on the collab
   # smoke job. GCP had no CD for this service before this — a merge only
   # reached GCP via a manual rebuild. Railway is unaffected (its own git

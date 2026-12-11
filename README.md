@@ -371,6 +371,11 @@ refusals and that it asks Postgres for TLS),
 and a Docker build that imports each module from the image, since the
 `Dockerfile` copies source files by name.
 
+A separate report-only job runs [Semgrep](https://semgrep.dev/) (free rule packs
+`p/javascript` and `p/nodejs`, test files left out): findings are printed in the
+job log and do not fail it. To silence a reviewed finding, put
+`// nosemgrep: <rule id>` above the line with the reason.
+
 ## Orphan sweep (`yjs_documents` rows outliving their note or task)
 
 Deleting a note or task in genos-api never reaches this table, so the Yjs
