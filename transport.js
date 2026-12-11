@@ -70,6 +70,8 @@ export function pgSslConfig({ sslmode, host, rootCert }) {
         }
         return false;
     }
+    // libpq's `require`: encrypted, certificate not checked. The verify-* modes check it.
+    // nosemgrep: problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification
     if (mode === "require") return { rejectUnauthorized: false };
     const ssl = { rejectUnauthorized: true };
     if (rootCert) ssl.ca = rootCert;
