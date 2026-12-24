@@ -72,8 +72,8 @@ const post = (path, body, tok = token()) =>
         headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
         body: JSON.stringify(body),
     });
-const remove = async (documentName, commentId) => {
-    const res = await post(DELETE_COMMENT_PATH, { documentName, commentId });
+const remove = async (documentName, commentId, userId = OTHER) => {
+    const res = await post(DELETE_COMMENT_PATH, { documentName, commentId, userId });
     return [res.status, await res.json()];
 };
 const DELETED = [200, { ok: true, deleted: true }];
@@ -146,7 +146,7 @@ test("it leaves what the editor's own Delete button leaves", async () => {
         const d = await documentWithThreads();
         const twin = reload(d.name);
         await storeFor(twin, OTHER).deleteComment({ threadId: d.thread, commentId: d[which] });
-        assert.deepEqual(await remove(d.name, d[which]), DELETED, which);
+        assert.deepEqual(await remove(d.name, d[which], which === "question" ? AUTHOR : OTHER), DELETED, which);
         assert.deepEqual(contentOf(reload(d.name)), contentOf(twin), which);
     }
 });
@@ -154,7 +154,7 @@ test("it leaves what the editor's own Delete button leaves", async () => {
 test("the only comment of a thread takes the thread with it, and the text and the other thread stay", async () => {
     const d = await documentWithThreads("my-note");
     const before = contentOf(reload(d.name));
-    assert.deepEqual(await remove(d.name, d.second.commentId), DELETED);
+    assert.deepEqual(await remove(d.name, d.second.commentId, AUTHOR), DELETED);
     const after = contentOf(reload(d.name));
     delete before.threads[d.second.threadId];
     assert.deepEqual(after, before);
@@ -184,7 +184,7 @@ test("people who have the document open see the comment go, and can carry on", a
         assert.deepEqual(await remove(d.name, d.nasty), DELETED);
         await until("the comment to go", () => ids().length === 3);
         assert.deepEqual(ids(), [d.question, d.last, fresh.id]);
-        assert.deepEqual(await remove(d.name, fresh.id), DELETED);
+        assert.deepEqual(await remove(d.name, fresh.id, AUTHOR), DELETED);
         await until("the new comment to go", () => ids().length === 2);
 
         await store.addComment({ threadId: d.thread, comment: { body: bodyOf("carrying on") } });
@@ -229,32 +229,89 @@ test("a document nobody ever opened is not created", async () => {
     assert.equal(isLoaded("chat-note:98765"), false);
 });
 
-test("an id that two comments have deletes neither", async () => {
-    for (const thread of ["thread", "second"]) {
-        const d = await documentWithThreads();
-        const doc = reload(d.name);
-        const key = thread === "thread" ? d.thread : d.second.threadId;
-        const twin = await storeFor(doc, OTHER).addComment({ threadId: key, comment: { body: bodyOf("same id") } });
-        const comments = doc.getMap("threads").get(key).get("comments");
-        assert.equal(comments.get(comments.length - 1).get("id"), twin.id);
-        comments.get(comments.length - 1).set("id", d.nasty);
-        stored.set(d.name, Y.encodeStateAsUpdate(doc));
-        const before = contentOf(reload(d.name));
-        const [status, body] = await remove(d.name, d.nasty);
+// Change a stored document the way any connected browser could.
+const change = async (d, edit) => {
+    const doc = reload(d.name);
+    const threads = doc.getMap("threads");
+    await edit(threads.get(d.thread), threads, doc);
+    stored.set(d.name, Y.encodeStateAsUpdate(doc));
+};
+const commentIds = (name) =>
+    Object.values(reload(name).getMap("threads").toJSON()).flatMap((t) => t.comments.map((c) => c?.id ?? null));
+
+test("an id that belongs to somebody else's comment now deletes nothing", async () => {
+    const d = await documentWithThreads();
+    await change(d, (yThread) => {
+        yThread.get("comments").get(1).set("id", "renamed");
+        yThread.get("comments").get(0).set("id", d.nasty);
+    });
+    const before = contentOf(reload(d.name));
+    for (const userId of [OTHER, null]) {
+        const [status, body] = await remove(d.name, d.nasty, userId);
         assert.equal(status, 409);
-        assert.match(body.error, /more than one/);
-        assert.deepEqual(contentOf(reload(d.name)), before);
+        assert.match(body.error, /somebody else/);
+    }
+    assert.deepEqual(contentOf(reload(d.name)), before);
+});
+
+test("a second comment with the same id does not protect the first: the author's go, another's stays", async () => {
+    const d = await documentWithThreads();
+    await change(d, (yThread, threads) => {
+        const copy = yThread.get("comments").get(1).clone();
+        threads.get(d.second.threadId).get("comments").push([copy]);
+        yThread.get("comments").push([yThread.get("comments").get(1).clone()]);
+        threads.get(d.second.threadId).get("comments").get(0).set("id", d.nasty);
+    });
+    assert.equal(commentIds(d.name).filter((id) => id === d.nasty).length, 4);
+    assert.deepEqual(await remove(d.name, d.nasty), DELETED);
+    assert.deepEqual(commentIds(d.name).sort(), [d.question, d.last, d.nasty].sort());
+    assert.equal(holds(d.name, "nasty words"), false);
+    assert.equal(holds(d.name, "another thread"), true);
+});
+
+test("whatever a browser left in the thread, the comment is found and deleted", async () => {
+    const edits = {
+        "a thread id that is not text": (t) => t.set("id", 5),
+        "a thread id that is another one": (t) => t.set("id", "other"),
+        "a thread marked as deleted": (t) => t.set("deletedAt", 1),
+        "a comment marked as deleted that still has its words": (t) => t.get("comments").get(1).set("deletedAt", 1),
+        "a comment without its reactions": (t) => t.get("comments").get(1).delete("reactionsByUser"),
+        "an earlier empty slot with the same id": (t) => {
+            const slot = new Y.Map([["id", null], ["deletedAt", 1]]);
+            t.get("comments").insert(0, [slot]);
+            t.get("comments").get(0).set("id", t.get("comments").get(2).get("id"));
+        },
+        "entries that are no comments": (t) => t.get("comments").insert(0, [null, 7, "x"]),
+        "entries that are no threads": (t, threads) => {
+            threads.set("a", null);
+            threads.set("b", "text");
+            threads.set("c", { comments: "none" });
+        },
+        "another spelling of the author": (t) => t.get("comments").get(1).set("userId", `{${OTHER.toUpperCase()}}`),
+    };
+    for (const [what, edit] of Object.entries(edits)) {
+        const d = await documentWithThreads();
+        await change(d, edit);
+        assert.deepEqual(await remove(d.name, d.nasty), DELETED, what);
+        assert.equal(holds(d.name, "nasty words"), false, what);
+        assert.equal(holds(d.name, "the last reply"), true, what);
     }
 });
 
-test("an unusual id, and a thread whose own id is not its key, are found", async () => {
+test("a thread in a form that cannot be changed is refused, not called deleted", async () => {
     const d = await documentWithThreads();
-    const doc = reload(d.name);
-    const yThread = doc.getMap("threads").get(d.thread);
-    yThread.set("id", "something else");
-    yThread.get("comments").get(1).set("id", "a:b \u0000c");
-    stored.set(d.name, Y.encodeStateAsUpdate(doc));
-    assert.deepEqual(await remove(d.name, "a:b \u0000c"), DELETED);
+    await change(d, (t, threads) => threads.set("plain", { id: "plain", comments: [{ id: "p1", userId: OTHER, body: [] }] }));
+    assert.equal((await remove(d.name, "p1"))[0], 409);
+});
+
+test("an unusual id, and an author that is not a user id", async () => {
+    const d = await documentWithThreads();
+    await change(d, (yThread) => {
+        yThread.get("comments").get(1).set("id", "a:b \u0000c");
+        yThread.get("comments").get(1).set("userId", "nobody");
+    });
+    assert.equal((await remove(d.name, "a:b \u0000c", OTHER))[0], 409);
+    assert.deepEqual(await remove(d.name, "a:b \u0000c", null), DELETED);
     assert.equal(holds(d.name, "nasty words"), false);
 });
 
@@ -276,7 +333,7 @@ test("not stored is not `deleted`", async () => {
 
 test("refuses a user token, no token, the wrong secret, other methods, and a missing secret", async () => {
     const d = await documentWithThreads();
-    const body = { documentName: d.name, commentId: d.nasty };
+    const body = { documentName: d.name, commentId: d.nasty, userId: OTHER };
     const bad = [
         null,
         jwt.sign({ user_id: "u" }, SECRET, { expiresIn: 60 }),
@@ -300,10 +357,13 @@ test("refuses a user token, no token, the wrong secret, other methods, and a mis
 test("only a note's or a task's document, and an id", async () => {
     const d = await documentWithThreads();
     for (const documentName of ["task-body:0", "other:1", "my-note:1 ", `x${d.name}`, 7, null, undefined]) {
-        assert.equal((await post(DELETE_COMMENT_PATH, { documentName, commentId: d.nasty })).status, 400, String(documentName));
+        assert.equal((await post(DELETE_COMMENT_PATH, { documentName, commentId: d.nasty, userId: OTHER })).status, 400, String(documentName));
     }
     for (const commentId of ["", "x".repeat(501), 5, null, undefined, [d.nasty], { id: d.nasty }]) {
-        assert.equal((await post(DELETE_COMMENT_PATH, { documentName: d.name, commentId })).status, 400, String(commentId));
+        assert.equal((await post(DELETE_COMMENT_PATH, { documentName: d.name, commentId, userId: OTHER })).status, 400, String(commentId));
+    }
+    for (const userId of ["", "nobody", 5, undefined]) {
+        assert.equal((await post(DELETE_COMMENT_PATH, { documentName: d.name, commentId: d.nasty, userId })).status, 400, String(userId));
     }
     assert.equal(holds(d.name, "nasty words"), true);
 });

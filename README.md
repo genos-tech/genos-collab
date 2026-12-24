@@ -201,12 +201,12 @@ and reconnects.
    it showed the caller, MIP-1672). The answer says `seeded: true` when it made the document.
 
    **Deleting one comment** (`POST /internal/documents/delete-comment`, MIP-3672,
-   [`threadsDelete.js`](threadsDelete.js)) takes `{documentName, commentId}` and is how genos-api carries out
-   the answer to a report of a comment that lives in a document. It does what the editor's Delete button does
-   (`YjsThreadStore.deleteComment`, a hard delete): the comment leaves its thread, and the thread goes with its
-   last comment. The answer is `deleted: true`, or `deleted: false` when there is no such comment (or no such
-   document; none is created). An id that two comments have deletes neither (409). Who may ask for it is
-   genos-api's check. Same token, for `task-body:` documents too.
+   [`threadsDelete.js`](threadsDelete.js)) takes `{documentName, commentId, userId}` and is how genos-api
+   carries out the answer to a report of a comment that lives in a document. It leaves what the editor's Delete
+   button leaves: the comment is out of its thread, and the thread goes with its last comment. The answer is
+   `deleted: true`, or `deleted: false` when there is no such comment (or no such document; none is created).
+   `userId` is the author genos-api read with the comment; when the comment with this id is by somebody else
+   nothing is deleted (409). Who may ask for it is genos-api's check. Same token, for `task-body:` documents too.
 
 8. **Server-side block edits: read and change ONE block of a note** (MIP-1646).
    genos-api's MCP tool `edit_note_block` (and `get_note` with `include_blocks`)
