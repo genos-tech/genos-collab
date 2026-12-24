@@ -178,6 +178,26 @@ test("soft-deleted tasks go only with the flag, only past the grace, only with a
     assert.deepEqual(await names(), ["task-body:1", "task-body:3", "task-body:4"]);
 });
 
+test("the records of who sent comments go with a document that is gone, after the grace period", { skip }, async () => {
+    await reset();
+    await seedParents();
+    await doc("my-note:1", 900); // live
+    await doc("my-note:8", 900); // parent hard-deleted -> deletable
+    await exec("CREATE TABLE yjs_comment_authors (document_name VARCHAR(255), first_seen TIMESTAMPTZ)");
+    const record = (name, days) => exec("INSERT INTO yjs_comment_authors VALUES ($1, $2)", [name, ago(days)]);
+    await record("my-note:1", 900);
+    await record("my-note:8", 900);
+    await record("my-note:9", 900); // its document went another way
+    await record("my-note:10", 5); // not stored yet
+    const left = async () => (await exec("SELECT document_name FROM yjs_comment_authors ORDER BY 1")).rows.map((r) => r.document_name);
+    await runSweep();
+    assert.equal((await left()).length, 4, "a dry run leaves every row");
+    await runSweep({ apply: true });
+    assert.deepEqual(await left(), ["my-note:1", "my-note:10"]);
+    await exec("DROP TABLE yjs_comment_authors");
+    await runSweep({ apply: true });
+});
+
 test("a restored task keeps its document even when an old DELETED activity exists", { skip }, async () => {
     await reset();
     await seedParents();

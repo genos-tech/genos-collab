@@ -256,7 +256,23 @@ export async function plan({ yjsPool, apiPool, now, graceDays, includeSoftDelete
     });
 }
 
-export async function sweep({
+/** The sweep of the documents, then of the records of who sent their comments (commentAuthors.js): those
+ * whose document is gone and that are older than the grace period, whoever removed it. */
+export async function sweep(options) {
+    const result = await sweepDocuments(options);
+    if (!options.apply) return result;
+    const { yjsPool, graceDays = 30, now = () => new Date() } = options;
+    const { rows } = await yjsPool.query("SELECT to_regclass('yjs_comment_authors') AS t");
+    if (!rows[0]?.t) return result;
+    await yjsPool.query(
+        `DELETE FROM yjs_comment_authors a WHERE a.first_seen < $1
+         AND NOT EXISTS (SELECT 1 FROM yjs_documents d WHERE d.document_name = a.document_name)`,
+        [new Date(now().getTime() - graceDays * DAY_MS)],
+    );
+    return result;
+}
+
+async function sweepDocuments({
     yjsPool,
     apiPool,
     apply = false,
@@ -311,17 +327,6 @@ export async function sweep({
         throw err;
     } finally {
         client.release();
-    }
-    // The records of who sent their comments go with them (commentAuthors.js).
-    try {
-        await yjsPool.query(
-            `DELETE FROM yjs_comment_authors a WHERE a.document_name = ANY($1::text[])
-             AND NOT EXISTS (SELECT 1 FROM yjs_documents d WHERE d.document_name = a.document_name)`,
-            [names],
-        );
-    } catch (err) {
-        // 42P01: no such table yet, so there is nothing to remove.
-        if (err.code !== "42P01") throw err;
     }
     return result;
 }

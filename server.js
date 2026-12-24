@@ -144,7 +144,8 @@ async function ensureTable() {
     );
   `);
     logger.info("yjs_documents table ready");
-    await authors.ensureTable();
+    // Not waited for: the editor runs without it (commentAuthors.js).
+    authors.ensureTable();
 }
 
 // How often every open connection is re-checked against Django (access.js).

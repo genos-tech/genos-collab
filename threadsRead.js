@@ -67,11 +67,15 @@ const anchorTexts = (doc) => {
 const isEntry = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /** The doc's comment threads, oldest first. Deleted comments keep their slot
- * with no body; a soft-deleted thread is left out, and so is what is not a thread or a comment. */
-export const readThreads = (doc) => {
+ * with no body; a soft-deleted thread is left out, and so is what is not a thread or a comment.
+ * `sources`, when given, is filled with each returned comment's own entry in the document. */
+export const readThreads = (doc, sources = new Map()) => {
     const anchors = anchorTexts(doc);
     const threads = [];
-    for (const raw of Object.values(doc.getMap(THREADS_ROOT).toJSON())) {
+    for (const entry of doc.getMap(THREADS_ROOT).values()) {
+        const raw = entry instanceof Y.AbstractType ? entry.toJSON() : entry;
+        const list = entry instanceof Y.Map ? entry.get("comments") : null;
+        const entries = list instanceof Y.Array ? list.toArray() : [];
         if (!isEntry(raw) || typeof raw.id !== "string" || raw.deletedAt) continue;
         threads.push({
             id: raw.id,
@@ -80,10 +84,11 @@ export const readThreads = (doc) => {
             resolvedAt: raw.resolved === true ? iso(raw.resolvedUpdatedAt) : null,
             createdAt: iso(raw.createdAt),
             anchorText: anchors.get(raw.id) ?? null,
-            comments: (Array.isArray(raw.comments) ? raw.comments : []).filter(isEntry).map((c) => {
+            comments: (Array.isArray(raw.comments) ? raw.comments : []).flatMap((c, i) => {
+                if (!isEntry(c)) return [];
                 // How a comment arrived (`{kind, app?}`, MIP-1759): only when the server wrote it.
                 const via = c.deletedAt ? null : readableVia(c.metadata);
-                return {
+                const comment = {
                     id: c.id,
                     userId: typeof c.userId === "string" ? c.userId : null,
                     createdAt: iso(c.createdAt),
@@ -92,6 +97,8 @@ export const readThreads = (doc) => {
                     body: c.deletedAt ? null : (c.body ?? null),
                     ...(via ? { via } : {}),
                 };
+                sources.set(comment, entries[i]);
+                return [comment];
             }),
         });
     }
@@ -105,10 +112,11 @@ export const readThreads = (doc) => {
  * Neither path creates a document or writes. */
 export async function handleReadThreads({ request, instance, loadState, secret, logger, authors }) {
     // Each comment whose writer the server's own record confirms says so (commentAuthors.js).
-    const answer = async (threads) => ({
-        status: 200,
-        body: { threads: authors ? await authors.confirm(documentName, threads) : threads },
-    });
+    const answer = async (doc) => {
+        const sources = new Map();
+        const threads = readThreads(doc, sources);
+        return { status: 200, body: { threads: authors ? await authors.confirm(documentName, threads, sources) : threads } };
+    };
     let documentName;
     try {
         if (!secret) throw new HttpError(503, "internal endpoint disabled");
@@ -121,14 +129,14 @@ export async function handleReadThreads({ request, instance, loadState, secret, 
         }
 
         const live = instance.documents?.get(documentName);
-        if (live) return await answer(readThreads(live));
+        if (live) return await answer(live);
 
         const state = await loadState(documentName);
         if (!state) return { status: 200, body: { threads: [] } };
         const doc = new Y.Doc();
         try {
             Y.applyUpdate(doc, state);
-            return await answer(readThreads(doc));
+            return await answer(doc);
         } finally {
             doc.destroy();
         }

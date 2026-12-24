@@ -456,7 +456,7 @@ export function accessHooks({
         async onDestroy() {
             recheck?.stop();
             // A deploy stops the server: what waits to be recorded is written first.
-            await authors?.flush();
+            await authors?.stop();
         },
     };
     return { hooks, sweep: () => recheck.sweep() };
