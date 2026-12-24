@@ -326,6 +326,7 @@ export function accessHooks({
     recheckMs,
     logger,
     openRetryDelaysMs = OPEN_RETRY_DELAYS_MS,
+    authors,
 }) {
     // Django owns the document-name grammar (`views/note/collab_access_views.py`).
     // server.js used to parse the `my-note:` / `task-note:` / `chat-note:`
@@ -430,6 +431,12 @@ export function accessHooks({
             } catch (err) {
                 // A document that cannot be watched is still served: this guard is not the access check.
                 logger.error(`could not watch comments doc=${document.name}: ${err.message}`);
+            }
+            // Who sends each comment, kept outside the document (commentAuthors.js).
+            try {
+                authors?.watch(document);
+            } catch (err) {
+                logger.error(`could not record comment authors doc=${document.name}: ${err.message}`);
             }
         },
 

@@ -7,8 +7,8 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 24, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, [`serverOnlyMetadata.js`](serverOnlyMetadata.js) for comment metadata a browser may not write, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, [`threadsDelete.js`](threadsDelete.js) for deleting one comment, [`blockEdit.js`](blockEdit.js) for server-side block reads and edits, and [`transport.js`](transport.js) for which connections may be plaintext
-- **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
+- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, [`serverOnlyMetadata.js`](serverOnlyMetadata.js) for comment metadata a browser may not write, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, [`threadsDelete.js`](threadsDelete.js) for deleting one comment, [`commentAuthors.js`](commentAuthors.js) for the server's own record of who sent each comment, [`blockEdit.js`](blockEdit.js) for server-side block reads and edits, and [`transport.js`](transport.js) for which connections may be plaintext
+- **Persistence:** Postgres tables `yjs_documents` and `yjs_comment_authors` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
 - **AuthZ:** per-document check delegated to Django (fail-closed, default-deny); viewers are read-only, and every open connection is re-checked periodically
 

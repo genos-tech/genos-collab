@@ -312,6 +312,17 @@ export async function sweep({
     } finally {
         client.release();
     }
+    // The records of who sent their comments go with them (commentAuthors.js).
+    try {
+        await yjsPool.query(
+            `DELETE FROM yjs_comment_authors a WHERE a.document_name = ANY($1::text[])
+             AND NOT EXISTS (SELECT 1 FROM yjs_documents d WHERE d.document_name = a.document_name)`,
+            [names],
+        );
+    } catch (err) {
+        // 42P01: no such table yet, so there is nothing to remove.
+        if (err.code !== "42P01") throw err;
+    }
     return result;
 }
 

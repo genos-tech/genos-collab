@@ -103,26 +103,32 @@ export const readThreads = (doc) => {
  * read from memory (it may hold changes not yet stored); otherwise
  * `loadState(documentName)` reads the stored state, or null when there is none.
  * Neither path creates a document or writes. */
-export async function handleReadThreads({ request, instance, loadState, secret, logger }) {
+export async function handleReadThreads({ request, instance, loadState, secret, logger, authors }) {
+    // Each comment whose writer the server's own record confirms says so (commentAuthors.js).
+    const answer = async (threads) => ({
+        status: 200,
+        body: { threads: authors ? await authors.confirm(documentName, threads) : threads },
+    });
+    let documentName;
     try {
         if (!secret) throw new HttpError(503, "internal endpoint disabled");
         if (request.method !== "POST") throw new HttpError(405, "POST only");
         verifyInternalToken(request.headers.authorization, secret);
         const payload = await readJson(request);
-        const { documentName } = payload || {};
+        documentName = payload?.documentName;
         if (typeof documentName !== "string" || !ALLOWED_DOCUMENT.test(documentName)) {
             throw new HttpError(400, "documentName must be my-note:, task-note:, chat-note: or task-body:<id>");
         }
 
         const live = instance.documents?.get(documentName);
-        if (live) return { status: 200, body: { threads: readThreads(live) } };
+        if (live) return await answer(readThreads(live));
 
         const state = await loadState(documentName);
         if (!state) return { status: 200, body: { threads: [] } };
         const doc = new Y.Doc();
         try {
             Y.applyUpdate(doc, state);
-            return { status: 200, body: { threads: readThreads(doc) } };
+            return await answer(readThreads(doc));
         } finally {
             doc.destroy();
         }

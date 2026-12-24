@@ -4,6 +4,7 @@ import { Database } from "@hocuspocus/extension-database";
 import pg from "pg";
 import { logger } from "./logger.js";
 import { REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
+import { commentAuthors } from "./commentAuthors.js";
 import { READ_THREADS_PATH, handleReadThreads } from "./threadsRead.js";
 import { REPLY_THREAD_PATH, RESOLVE_THREAD_PATH, handleReplyThread, handleResolveThread } from "./threadsWrite.js";
 import { CREATE_THREAD_PATH, handleCreateThread } from "./threadsCreate.js";
@@ -132,6 +133,8 @@ const pool = new Pool({
     ssl,
 });
 
+const authors = commentAuthors({ pool, logger });
+
 async function ensureTable() {
     await pool.query(`
     CREATE TABLE IF NOT EXISTS yjs_documents (
@@ -141,6 +144,7 @@ async function ensureTable() {
     );
   `);
     logger.info("yjs_documents table ready");
+    await authors.ensureTable();
 }
 
 // How often every open connection is re-checked against Django (access.js).
@@ -173,6 +177,7 @@ const server = new Hocuspocus({
             djangoBaseUrl: DJANGO_BASE_URL,
             recheckMs: ACCESS_RECHECK_MS,
             logger,
+            authors,
         }).hooks,
         { limits: limitsFromEnv(process.env, logger), logger },
     ),
@@ -201,7 +206,8 @@ const server = new Hocuspocus({
             [EDIT_BLOCK_PATH]: handleEditBlock,
         };
         // Needs the database, not just stored state (see documentForget.js).
-        handlers[FORGET_DOCUMENT_PATH] = (args) => handleForgetDocument({ ...args, pool });
+        handlers[FORGET_DOCUMENT_PATH] = (args) => handleForgetDocument({ ...args, pool, authors });
+        handlers[READ_THREADS_PATH] = (args) => handleReadThreads({ ...args, authors });
         const handler = Object.hasOwn(handlers, path) ? handlers[path] : null;
         if (!handler) return;
         const { status, body } = await handler({
