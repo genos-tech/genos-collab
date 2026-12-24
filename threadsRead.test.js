@@ -151,6 +151,27 @@ test("a soft-deleted comment keeps its slot with no body; an all-deleted thread 
     assert.deepEqual(threads[0].comments[1].body, [{ type: "paragraph", content: "second" }]);
 });
 
+test("an entry that is no comment or no thread is left out, and everything else is returned", async () => {
+    const doc = newDoc(["One two three.", "Four five six."]);
+    const a = await commentOn(doc, "user-a", "two", "first");
+    await new Promise((r) => setTimeout(r, 5));
+    const b = await commentOn(doc, "user-b", "five", "other");
+    const threads = doc.getMap("threads");
+    threads.get(a.thread.id).get("comments").insert(0, [null, 7, "text", [1]]);
+    threads.set("null", null);
+    threads.set("number", 7);
+    threads.set("text", "text");
+    persist("my-note:8", doc);
+
+    const res = await post({ documentName: "my-note:8" });
+    assert.equal(res.status, 200);
+    const { threads: read } = await res.json();
+    assert.deepEqual(read.map((t) => t.id), [a.thread.id, b.thread.id]);
+    assert.deepEqual(read[0].comments.map((c) => c.userId), ["user-a"]);
+    assert.deepEqual(read[0].comments[0].body, [{ type: "paragraph", content: "first" }]);
+    assert.equal(read[1].comments.length, 1);
+});
+
 test("threads are oldest first, and an anchor spanning styled runs reads as one phrase", async () => {
     const doc = newDoc([
         [{ type: "text", text: "Plain and ", styles: {} }, { type: "text", text: "bold", styles: { bold: true } }, { type: "text", text: " text.", styles: {} }],
