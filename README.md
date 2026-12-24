@@ -7,7 +7,7 @@ resulting document state is persisted to Postgres so a note survives restarts
 and reconnects.
 
 - **Runtime:** Node.js 24, ES modules (`"type": "module"`)
-- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, [`serverOnlyMetadata.js`](serverOnlyMetadata.js) for comment metadata a browser may not write, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, [`blockEdit.js`](blockEdit.js) for server-side block reads and edits, and [`transport.js`](transport.js) for which connections may be plaintext
+- **Entry point:** [`server.js`](server.js) (~210 lines, no framework beyond Hocuspocus), plus [`access.js`](access.js) for who may open and change a document, [`viewerComments.js`](viewerComments.js) for viewers' comments, [`serverOnlyMetadata.js`](serverOnlyMetadata.js) for comment metadata a browser may not write, and [`bodyReplace.js`](bodyReplace.js) for server-side body writes, [`threadsRead.js`](threadsRead.js) and [`threadsWrite.js`](threadsWrite.js) for server-side comment reads and writes, [`threadsDelete.js`](threadsDelete.js) for deleting one comment, [`blockEdit.js`](blockEdit.js) for server-side block reads and edits, and [`transport.js`](transport.js) for which connections may be plaintext
 - **Persistence:** Postgres table `yjs_documents` (auto-created on boot)
 - **AuthN:** JWT (HS256), shared secret with the Django backend
 - **AuthZ:** per-document check delegated to Django (fail-closed, default-deny); viewers are read-only, and every open connection is re-checked periodically
@@ -200,6 +200,14 @@ and reconnects.
    seeded twice appears twice, MIP-921), and the blocks keep the ids they are sent with (genos-api sends the ids
    it showed the caller, MIP-1672). The answer says `seeded: true` when it made the document.
 
+   **Deleting one comment** (`POST /internal/documents/delete-comment`, MIP-3672,
+   [`threadsDelete.js`](threadsDelete.js)) takes `{documentName, commentId}` and is how genos-api carries out
+   the answer to a report of a comment that lives in a document. It does what the editor's Delete button does
+   (`YjsThreadStore.deleteComment`, a hard delete): the comment leaves its thread, and the thread goes with its
+   last comment. The answer is `deleted: true`, or `deleted: false` when there is no such comment (or no such
+   document; none is created). An id that two comments have deletes neither (409). Who may ask for it is
+   genos-api's check. Same token, for `task-body:` documents too.
+
 8. **Server-side block edits: read and change ONE block of a note** (MIP-1646).
    genos-api's MCP tool `edit_note_block` (and `get_note` with `include_blocks`)
    call `POST /internal/documents/read-blocks` with `{documentName}` and
@@ -265,7 +273,7 @@ prefix; forgetting to costs availability, not confidentiality.
 | `JWT_EXTRA_PUBLIC_KEYS` | _unset_   | More PEM public keys that only verify, while the api's key pair is rotated (MIP-2687). Anything that is not a public key stops the boot. |
 | `JWT_ACCEPT_HS256` | `true`           | `false` ends the HS256 transition window: a token signed with the shared secret, forged or real, is refused. |
 | `DJANGO_BASE_URL`| `http://python:8890/api/v2` | Base URL for the document access check. **Required off docker-compose.** Plain `http://` only to a private host (`*.railway.internal`, a private IP, a compose service name): the check forwards each user's JWT. |
-| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`), comment read (`/internal/documents/read-threads`) and comment writes (`/internal/documents/create-thread`, `/internal/documents/reply-thread`, `/internal/documents/resolve-thread`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
+| `COLLAB_INTERNAL_SECRET` | _unset_    | Verifies genos-api's body push (`/internal/documents/replace-blocks`), comment read (`/internal/documents/read-threads`) and comment writes (`/internal/documents/create-thread`, `/internal/documents/reply-thread`, `/internal/documents/resolve-thread`, `/internal/documents/delete-comment`). Same value as genos-api's `COLLAB_INTERNAL_SECRET`, and must differ from `JWT_SECRET` (the server exits if they match). Unset turns the endpoint off (503). |
 | `PG_HOST`        | `pg`               | Postgres host.                                                        |
 | `PG_PORT`        | `5432`             | Postgres port.                                                        |
 | `PG_DATABASE`    | `origin`           | Database name (the one docker-compose and genos-api use). Before MIP-1638 the default was the legacy `chat_app`: a host that relied on it must now set `PG_DATABASE=chat_app`. Railway, the GCP Terraform and docker-compose all set it explicitly. |
@@ -365,7 +373,7 @@ runner; [`bodyReplace.test.js`](bodyReplace.test.js) drives a real Hocuspocus
 over HTTP with an in-memory store, and [`access.test.js`](access.test.js) runs
 the real access hooks against a stub Django, with the real
 `@hocuspocus/provider` as the client — a dev dependency, never in the image;
-[`threadsWrite.test.js`](threadsWrite.test.js) checks reply and resolve against what BlockNote's own `YjsThreadStore` writes, with a connected provider as the open editor;
+[`threadsWrite.test.js`](threadsWrite.test.js) checks reply and resolve against what BlockNote's own `YjsThreadStore` writes, with a connected provider as the open editor, and [`threadsDelete.test.js`](threadsDelete.test.js) does the same for deleting a comment;
 [`server.test.js`](server.test.js) boots the real entry point to check its
 refusals and that it asks Postgres for TLS),
 and a Docker build that imports each module from the image, since the
