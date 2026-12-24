@@ -25,27 +25,31 @@ const NAME = "my-note:1";
 const fakePool = () => {
     const rows = new Map();
     let failures = 0;
-    let hangs = false;
+    let hangs = 0;
     return {
         rows,
         // The next `n` statements fail; every one, without `n`.
         break: (n = Infinity) => (failures = n),
-        hang: () => (hangs = true),
+        // The next `n` statements get no answer; every one, without `n`.
+        hang: (n = Infinity) => (hangs = n),
         async query(sql, params) {
-            if (hangs) return new Promise(() => {});
+            if (hangs > 0) {
+                hangs -= 1;
+                return new Promise(() => {});
+            }
             if (failures > 0) {
                 failures -= 1;
                 throw new Error("database is away");
             }
             if (sql.startsWith("CREATE")) return { rows: [] };
             if (sql.trimStart().startsWith("INSERT")) {
-                const [document_name, ids, threadIds, sentBys, wordsBys, hashes] = params;
+                const [document_name, ids, threadIds, sentBys, wordsBys, hashes, there] = params;
                 ids.forEach((comment_id, i) => {
                     const [thread_id, sent_by, words_by, words_hash] = [threadIds[i], sentBys[i], wordsBys[i], hashes[i]];
                     const key = `${document_name} ${comment_id}`;
                     const row = rows.get(key);
                     if (!row) rows.set(key, { document_name, comment_id, thread_id, sent_by, words_by, words_hash });
-                    else if (sent_by && row.sent_by && row.words_hash !== words_hash && row.words_by === row.sent_by) {
+                    else if (row.sent_by && row.words_by === row.sent_by && row.words_hash !== words_hash && !there) {
                         Object.assign(row, { words_by, words_hash });
                     }
                 });
@@ -60,7 +64,7 @@ const fakePool = () => {
 
 const errors = [];
 const logger = { info() {}, warn() {}, error: (...args) => errors.push(args.join(" ")) };
-const FAST = { retryDelaysMs: [10], readWaitMs: 100, stopWaitMs: 100 };
+const FAST = { tryWaitMs: 50, retryDelaysMs: [10], readWaitMs: 100, stopWaitMs: 100 };
 const open = [];
 afterEach(async () => {
     for (const close of open.splice(0).reverse()) await close();
@@ -76,7 +80,7 @@ const serve = async (authors, stored = null) => {
             return { userId: token };
         },
         async beforeHandleMessage({ connection, document, update }) {
-            authors.received(connection, update);
+            authors.received(connection, document, update);
             applyViewerComment({ connection, document, message: update, logger });
         },
         async afterLoadDocument({ document }) {
@@ -389,8 +393,129 @@ test("a write is tried again when the database was away for a moment", async () 
     const server = await serve(authors);
     const anna = await connect(server, ANNA);
     pool.break(1);
-    await comment(anna, "first");
-    assert.deepEqual(await confirmed(server, authors), [[ANNA, true]]);
+    const threadId = await comment(anna, "first");
+    pool.hang(1);
+    await anna.store.addComment({ threadId, comment: { body: said("second") } });
+    await settle();
+    assert.deepEqual(await confirmed(server, authors), [[ANNA, true], [ANNA, true]]);
+});
+
+test("changes that wait for one write are recorded in the order they came", async () => {
+    const pool = fakePool();
+    const authors = commentAuthors({ pool, logger, tryWaitMs: 5000, retryDelaysMs: [600], readWaitMs: 3000 });
+    const server = await serve(authors);
+    const anna = await connect(server, ANNA);
+    const ben = await connect(server, BEN);
+    const threadId = await comment(ben, "first");
+    const commentId = yComment(ben.doc, threadId).get("id");
+    pool.break(1);
+    await comment(anna, "holds up the queue");
+    await ben.store.updateComment({ threadId, commentId, comment: { body: said("mine") } });
+    await settle();
+    yComment(anna.doc, threadId).set("body", said("other words"));
+    await settle();
+    await ben.store.updateComment({ threadId, commentId, comment: { body: said("mine again") } });
+    await settle();
+    assert.deepEqual((await confirmed(server, authors)).find(([userId]) => userId === BEN), [BEN, false]);
+});
+
+// Ben's browser sends its whole local copy as a live edit when it opens a document.
+const reopens = async (server, cache) => {
+    const ben = await connect(server, BEN);
+    sendUpdate(ben, cache);
+    Y.applyUpdate(ben.doc, cache, "local copy");
+    await settle();
+    return ben;
+};
+// A change of `field` of comment t9 by Anna that waits for Ben's next edit.
+const waitsFor = (server, ben, change) => {
+    const ahead = copyOf(server.documents.get(NAME), ben.doc.clientID);
+    ahead.getArray("w").push([0]);
+    const waits = copyOf(ahead, 5);
+    return changeOf(waits, () => {
+        waits.getArray("w").push([1]);
+        change(waits);
+    });
+};
+
+test("a person is not credited with other people's words that their browser sent along", async () => {
+    const authors = commentAuthors({ pool: fakePool(), logger });
+    const server = await serve(authors);
+    const anna = await connect(server, ANNA);
+    const first = await connect(server, BEN);
+    byHand(anna.doc, BEN);
+    const threadId = await comment(first, "kind words");
+    const body = yComment(anna.doc, threadId).get("body");
+    const other = copyOf(anna.doc, 7);
+    sendUpdate(anna, changeOf(other, () => yComment(other, threadId).set("body", said("other words"))), 1);
+    await settle();
+    assert.notDeepEqual(yComment(first.doc, threadId).get("body"), body);
+    const cache = Y.encodeStateAsUpdate(first.doc);
+    first.close();
+    const ben = await reopens(server, cache);
+    sendUpdate(anna, waitsFor(server, ben, (doc) => {
+        yComment(doc, "t9").set("id", "c8");
+        yComment(doc, threadId).set("id", yComment(doc, threadId).get("id"));
+    }));
+    await settle();
+    ben.doc.getArray("w").push([0]);
+    await settle();
+    assert.equal(yComment(server.documents.get(NAME), "t9").get("id"), "c8");
+    assert.deepEqual(await confirmed(server, authors), [[BEN, false], [BEN, false]]);
+});
+
+test("a change of words by nobody known is remembered when the server loses it", async () => {
+    const authors = commentAuthors({ pool: fakePool(), logger });
+    const before = await serve(authors);
+    const anna = await connect(before, ANNA);
+    const ben = await connect(before, BEN);
+    const threadId = await comment(ben, "kind words");
+    const stored = Y.encodeStateAsUpdate(before.documents.get(NAME));
+    const other = copyOf(anna.doc, 7);
+    sendUpdate(anna, changeOf(other, () => yComment(other, threadId).set("body", said("other words"))), 1);
+    await settle();
+    const cache = Y.encodeStateAsUpdate(ben.doc);
+    anna.close();
+    ben.close();
+    const after = await serve(authors, stored);
+    await reopens(after, cache);
+    assert.equal(yComment(after.documents.get(NAME), threadId).get("body")[0].content, "other words");
+    assert.deepEqual(await confirmed(after, authors), [[BEN, false]]);
+});
+
+test("a comment from a client id somebody else used first is not credited", async () => {
+    const authors = commentAuthors({ pool: fakePool(), logger });
+    const server = await serve(authors);
+    const anna = await connect(server, ANNA);
+    const ben = await connect(server, BEN);
+    // Anna's comment waits for something only Ben has; his browser brings both.
+    const only = new Y.Doc();
+    only.getArray("w").push([0]);
+    const waits = copyOf(only, 5);
+    const waiting = changeOf(waits, () => {
+        waits.getArray("w").push([1]);
+        byHand(waits, BEN);
+    });
+    sendUpdate(anna, waiting);
+    await settle();
+    assert.equal(server.documents.get(NAME).getMap("threads").size, 0);
+    sendUpdate(ben, Y.encodeStateAsUpdate(waits));
+    await settle();
+    assert.deepEqual(await confirmed(server, authors), [[BEN, false]]);
+});
+
+test("an open tab is still credited after the server restarted", async () => {
+    const authors = commentAuthors({ pool: fakePool(), logger });
+    const before = await serve(authors);
+    const ben = await connect(before, BEN);
+    const threadId = await comment(ben, "first");
+    const state = Y.encodeStateAsUpdate(before.documents.get(NAME));
+    ben.close();
+    const after = await serve(authors, state);
+    const again = await connect(after, BEN, ben.doc);
+    await again.store.addComment({ threadId, comment: { body: said("second") } });
+    await settle();
+    assert.deepEqual(await confirmed(after, authors), [[BEN, true], [BEN, true]]);
 });
 
 test("a database that does not answer holds up no reader, no delete and no stop", async () => {

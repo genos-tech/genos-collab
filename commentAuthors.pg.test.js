@@ -67,13 +67,9 @@ test("the table is made, the first sender is kept, and confirm and forget work",
         assert.equal(await isConfirmed(), true);
         write("ben", "second");
         assert.equal(await isConfirmed(), true, "the writer's own change");
-        write("ben", "third", "unknown");
-        assert.equal(await isConfirmed(), false, "a change nobody is credited with");
-        write("ben", "fourth");
-        assert.equal(await isConfirmed(), true);
-        write("anna", "fifth");
+        write("anna", "third");
         assert.equal(await isConfirmed(), false, "the first sender is kept");
-        write("ben", "sixth");
+        write("ben", "fourth");
         assert.equal(await isConfirmed(), false, "nothing after somebody else's change");
         const row = async () => (await pool.query(`SELECT thread_id, sent_by, words_by FROM ${TABLE}`)).rows;
         assert.deepEqual(await row(), [{ thread_id: "t1", sent_by: "ben", words_by: "anna" }]);
@@ -84,9 +80,18 @@ test("the table is made, the first sender is kept, and confirm and forget work",
 
         // Loaded again with no record: nobody is credited, then or later.
         authors.watch(doc);
-        write("ben", "seventh");
+        write("ben", "fifth");
         assert.equal(await isConfirmed(), false);
         assert.deepEqual(await row(), [{ thread_id: "", sent_by: "", words_by: "" }]);
+        await authors.forget(doc.name);
+
+        doc.getMap("threads").delete("t1");
+        write("ben", "sixth");
+        assert.equal(await isConfirmed(), true);
+        write("ben", "seventh", "unknown");
+        write("ben", "eighth");
+        assert.equal(await isConfirmed(), false, "nothing after a change nobody is credited with");
+        assert.deepEqual(await row(), [{ thread_id: "t1", sent_by: "ben", words_by: "" }]);
         assert.deepEqual(errors, []);
     }),
 );

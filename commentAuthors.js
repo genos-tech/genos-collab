@@ -7,13 +7,16 @@
 // the document's history, not only the same text), and no other comment has its id. Nothing in the
 // document is ever changed for it.
 //
-// A browser is credited only with words that arrived in its own live edit, as they arrived: not with
-// what it sends back when it reconnects, and not with what was waiting in the document for something
-// else to arrive. A comment that arrives any other way, or was there when the document was loaded, is
-// recorded too, as sent by nobody known, so it is credited to nobody later. The record is written as a
-// comment arrives, not with the delayed store. Once somebody else has changed a comment's words it
-// stays unconfirmed. Every doubt (no record, a failed write, words that changed unseen) leaves a
-// comment unconfirmed.
+// A browser's live edit is not proof of who wrote what is in it: a browser also sends its whole local
+// copy that way, other people's words included. So a person is credited only with words that are new to
+// this server, that their own live edit carried as they stand, and that come from a Yjs client id which
+// their connection was the first to use here (`owners`); with a new comment, only when its id came the
+// same way. A comment that arrives any other way, or was there when the document was loaded, is recorded
+// as sent by nobody known, and a change of its words that nobody can be credited with is recorded too.
+//
+// The record is written as a comment arrives, not with the delayed store. Once somebody else, or nobody
+// known, has changed a comment's words it stays unconfirmed. Every doubt (no record, a failed write,
+// words that changed unseen) leaves a comment unconfirmed.
 //
 // The editor does not depend on any of this: a table that cannot be made or reached costs
 // confirmations, never an edit, a start or a stop.
@@ -28,15 +31,18 @@ import { TRANSACTION_ORIGIN } from "./threadsWrite.js";
 export const TABLE = "yjs_comment_authors";
 const MAX_ID_CHARS = 200;
 const MAX_USER_CHARS = 64;
-// y-protocols' sync sub-message for a live edit (not the answer to "what am I missing").
+// y-protocols' sync sub-messages with changes: the answer to "what am I missing", and a live edit.
+const SYNC_STEP_2 = 1;
 const SYNC_UPDATE = 2;
 // How many of a connection's last values are remembered until their message is applied.
 const MAX_DELIVERED = 1000;
 // The sender of a comment that nobody can be credited with.
 const NOBODY = "";
-// Between the tries of one write, and how long a reader and a stop wait for the database.
+// How long one try of a write may take, the pauses between the tries, and how long a reader and a stop wait for the database. genos-api's
+// shortest wait for `read-threads` is 2 s, and the comments must still arrive in it.
+const TRY_WAIT_MS = 10000;
 const RETRY_DELAYS_MS = [1000, 4000];
-const READ_WAIT_MS = 2000;
+const READ_WAIT_MS = 1000;
 const STOP_WAIT_MS = 5000;
 
 // An id the table can hold exactly. A comment with any other is not recorded, so it is never confirmed,
@@ -62,40 +68,52 @@ const within = (ms, work) => {
     return Promise.race([work, late]).finally(() => clearTimeout(timer));
 };
 
-// The entry that holds a comment's words, `{client, clock, body}`, or null: a deleted comment has no
-// words to vouch for, and only a plain value is one whole piece.
-function wordsOf(comment) {
-    if (!(comment instanceof Y.Map) || comment.get("deletedAt")) return null;
-    const body = comment.get("body");
-    if (body === undefined || body === null || body instanceof Y.AbstractType) return null;
-    const item = comment._map.get("body");
-    return { client: item.id.client, clock: item.id.clock + item.length - 1, body };
+// The entry that holds a field of a comment, `{client, clock, value}`, or null when it is not one plain
+// value.
+function entryOf(comment, field) {
+    const value = comment.get(field);
+    if (value === undefined || value === null || value instanceof Y.AbstractType) return null;
+    const item = comment._map.get(field);
+    return { client: item.id.client, clock: item.id.clock + item.length - 1, value };
 }
 
+// The entry that holds a comment's words, or null: a deleted comment has none to vouch for.
+const wordsOf = (comment) =>
+    comment instanceof Y.Map && !comment.get("deletedAt") ? entryOf(comment, "body") : null;
+
 // What is recorded of the words: the text and the entry that holds it.
-const entryHash = ({ client, clock, body }) => wordsHash([client, clock, body]);
+const entryHash = ({ client, clock, value }) => wordsHash([client, clock, value]);
 
 const commentsOf = (thread) => {
     const comments = thread instanceof Y.Map ? thread.get("comments") : null;
     return comments instanceof Y.Array ? comments.toArray() : [];
 };
 
-// `{client, clock, hash}` of each value in a message that is a live edit and could be a comment's words
-// (a list of blocks); none for any other message.
-function liveValues(message) {
+// What a message changes: every struct in it, and whether it is a live edit. Null when it changes nothing.
+function changesIn(message) {
     const incoming = new IncomingMessage(message);
     incoming.readVarString(); // the document
     const type = incoming.readVarUint();
-    if (type !== MessageType.Sync && type !== MessageType.SyncReply) return [];
-    if (incoming.readVarUint() !== SYNC_UPDATE) return [];
-    return Y.decodeUpdate(incoming.readVarUint8Array()).structs.flatMap(({ id, content }) =>
+    if (type !== MessageType.Sync && type !== MessageType.SyncReply) return null;
+    const step = incoming.readVarUint();
+    if (step !== SYNC_STEP_2 && step !== SYNC_UPDATE) return null;
+    return { live: step === SYNC_UPDATE, structs: Y.decodeUpdate(incoming.readVarUint8Array()).structs };
+}
+
+// A value as it is remembered and compared: only what can be a comment's id or its words (a list of
+// blocks).
+const print = (value) =>
+    Array.isArray(value) ? wordsHash(value) : typeof value === "string" && value.length <= MAX_ID_CHARS ? `=${value}` : null;
+
+// `{client, clock, print}` of each value in `structs` that can be a comment's id or words.
+const valuesIn = (structs) =>
+    structs.flatMap(({ id, content }) =>
         content instanceof Y.ContentAny
-            ? content.arr.flatMap((value, i) =>
-                  Array.isArray(value) ? [{ client: id.client, clock: id.clock + i, hash: wordsHash(value) }] : [],
-              )
+            ? content.arr
+                  .map((value, i) => ({ client: id.client, clock: id.clock + i, print: print(value) }))
+                  .filter((value) => value.print !== null)
             : [],
     );
-}
 
 // The comments that `events` (a `threads` observeDeep batch) added or gave new words or an id. The paths are
 // those of `stripServerOnlyMetadata`.
@@ -119,9 +137,11 @@ export function touchedComments(threads, events) {
     return [...touched];
 }
 
-export function commentAuthors({ pool, logger, retryDelaysMs = RETRY_DELAYS_MS, readWaitMs = READ_WAIT_MS, stopWaitMs = STOP_WAIT_MS }) {
-    // Connection → the values its last live edits carried (`liveValues`).
+export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDelaysMs = RETRY_DELAYS_MS, readWaitMs = READ_WAIT_MS, stopWaitMs = STOP_WAIT_MS }) {
+    // Connection → the values its last live edits carried (`valuesIn`).
     const delivered = new WeakMap();
+    // Document → Yjs client id → the person whose connection first brought something new from it.
+    const owners = new WeakMap();
     // Document → rows waiting to be written, and the write that will take them.
     const queued = new Map();
     const writes = new Map();
@@ -153,6 +173,9 @@ export function commentAuthors({ pool, logger, retryDelaysMs = RETRY_DELAYS_MS, 
         return made;
     };
 
+    // Rows are `{thread, sentBy, wordsBy, hash, there}`. The first sender stays, also nobody, and so does
+    // a change by somebody else, also nobody. `there`: found in a document that was loaded, which says
+    // nothing about a comment that is already recorded.
     const insert = async (documentName, rows) => {
         await table();
         const column = (key) => [...rows.values()].map((row) => row[key]);
@@ -161,20 +184,18 @@ export function commentAuthors({ pool, logger, retryDelaysMs = RETRY_DELAYS_MS, 
              SELECT $1::text, c.id, c.thread, c.sent_by, c.words_by, c.hash
              FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
                  AS c(id, thread, sent_by, words_by, hash)
-             WHERE c.sent_by <> '' OR NOT EXISTS (
-                 SELECT 1 FROM ${TABLE} t WHERE t.document_name = $1::text AND t.comment_id = c.id)
              ON CONFLICT (document_name, comment_id)
              DO UPDATE SET words_by = EXCLUDED.words_by, words_hash = EXCLUDED.words_hash
-             WHERE ${TABLE}.words_hash <> EXCLUDED.words_hash AND ${TABLE}.words_by = ${TABLE}.sent_by
-                 AND ${TABLE}.sent_by <> '' AND EXCLUDED.sent_by <> ''`,
-            [documentName, [...rows.keys()], column("thread"), column("sentBy"), column("wordsBy"), column("hash")],
+             WHERE ${TABLE}.sent_by <> '' AND ${TABLE}.words_by = ${TABLE}.sent_by
+                 AND ${TABLE}.words_hash <> EXCLUDED.words_hash AND NOT $7::boolean`,
+            [documentName, [...rows.keys()], column("thread"), column("sentBy"), column("wordsBy"), column("hash"), rows.there],
         );
     };
 
     const insertWithRetries = async (documentName, rows) => {
         for (const delayMs of [...retryDelaysMs, null]) {
             try {
-                return await insert(documentName, rows);
+                return await within(tryWaitMs, insert(documentName, rows));
             } catch (err) {
                 if (delayMs === null) throw err;
                 await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -182,16 +203,18 @@ export function commentAuthors({ pool, logger, retryDelaysMs = RETRY_DELAYS_MS, 
         }
     };
 
-    const write = (documentName, found) => {
-        let rows = queued.get(documentName);
-        if (!rows) {
-            rows = new Map();
-            queued.set(documentName, rows);
-            const batch = rows;
+    // `groups` holds what waits, in order: a comment is in a group once, so that the statement above
+    // decides about each change of it.
+    const write = (documentName, found, there) => {
+        let groups = queued.get(documentName);
+        if (!groups) {
+            groups = [];
+            queued.set(documentName, groups);
+            const waiting = groups;
             tail = tail.then(async () => {
                 queued.delete(documentName);
                 try {
-                    await insertWithRetries(documentName, batch);
+                    for (const rows of waiting) await insertWithRetries(documentName, rows);
                 } catch (err) {
                     logger.error(`comment authors not recorded doc=${documentName}: ${err.message}`);
                 }
@@ -200,58 +223,72 @@ export function commentAuthors({ pool, logger, retryDelaysMs = RETRY_DELAYS_MS, 
             writes.set(documentName, written);
             written.then(() => writes.get(documentName) === written && writes.delete(documentName));
         }
-        // As the statement does it: the first sender stays, also nobody, and so does a change by
-        // somebody else.
-        for (const { id, thread, sender, hash } of found) {
-            const row = rows.get(id);
-            if (!row) rows.set(id, { thread, sentBy: sender, wordsBy: sender, hash });
-            else if (row.sentBy === NOBODY || sender === NOBODY) continue;
-            else if (row.hash !== hash && row.wordsBy === row.sentBy) Object.assign(row, { wordsBy: sender, hash });
+        for (const { id, ...row } of found) {
+            let rows = groups.at(-1);
+            if (!rows || rows.has(id) || rows.there !== there) {
+                rows = Object.assign(new Map(), { there });
+                groups.push(rows);
+            }
+            rows.set(id, row);
         }
     };
 
     // Writes started so far (a document's, or all), finished.
     const flush = (documentName) => (documentName === undefined ? tail : (writes.get(documentName) ?? Promise.resolve()));
 
-    // Whether this change brought the words: the connection's own live edit, with these very words, or
-    // the server's write.
-    const brought = (words, transaction, fromBrowser) => {
-        const { client, clock, body } = words;
-        if (fromBrowser) {
-            const values = delivered.get(transaction.origin) ?? [];
-            const sent = values.filter((value) => value.client === client && value.clock === clock);
-            return sent.length > 0 && sent.at(-1).hash === wordsHash(body);
-        }
-        return client === transaction.doc.clientID && clock >= (transaction.beforeState.get(client) ?? 0);
+    // Whether `sender` put this entry into the document with this change.
+    const brought = (entry, sender, transaction, fromBrowser) => {
+        if (!entry) return false;
+        const { client, clock, value } = entry;
+        const doc = transaction.doc;
+        if (clock < (transaction.beforeState.get(client) ?? 0)) return false;
+        if (!fromBrowser) return client === doc.clientID;
+        if (owners.get(doc)?.get(client) !== sender) return false;
+        const sent = (delivered.get(transaction.origin) ?? []).filter((v) => v.client === client && v.clock === clock);
+        return sent.length > 0 && sent.at(-1).print === print(value);
     };
 
-    // Who can be credited with a comment this change touched, and what is recorded of its words; null
-    // when nobody can.
-    const credited = (comment, transaction, fromBrowser) => {
-        const thread = comment.parent?.parent?.get("id");
-        const sender = userKey(fromBrowser ? transaction.origin.context?.userId : comment.get("userId"));
+    // What this change says about a comment it touched. A person who wrote the comment is its sender; one
+    // who only wrote its words is not, and is trusted only with a comment that is recorded as theirs.
+    const rowOf = (comment, transaction, origin) => {
         const words = wordsOf(comment);
-        if (!isStorableId(thread) || !words || !sender || sender.length > MAX_USER_CHARS) return null;
-        if (!brought(words, transaction, fromBrowser)) return null;
-        return { thread, sender, hash: entryHash(words) };
+        const row = { thread: "", sentBy: NOBODY, wordsBy: NOBODY, hash: words ? entryHash(words) : "" };
+        if (!origin) return row;
+        const fromBrowser = origin === "browser";
+        const sender = userKey(fromBrowser ? transaction.origin.context?.userId : comment.get("userId"));
+        if (!sender || sender.length > MAX_USER_CHARS || !brought(words, sender, transaction, fromBrowser)) return row;
+        row.wordsBy = sender;
+        const thread = comment.parent?.parent?.get("id");
+        if (isStorableId(thread) && brought(entryOf(comment, "id"), sender, transaction, fromBrowser)) {
+            Object.assign(row, { thread, sentBy: sender });
+        }
+        return row;
     };
 
-    // Record `comments`: each as `creditOf` says, or as sent by nobody known.
-    const record = (document, comments, creditOf) => {
+    const record = (document, comments, toRow, { there = false } = {}) => {
         const found = [];
         for (const comment of comments) {
             const id = comment.get("id");
             if (!isStorableId(id)) continue;
-            let credit = null;
+            let row = { thread: "", sentBy: NOBODY, wordsBy: NOBODY, hash: "" };
             try {
-                credit = creditOf(comment);
+                row = toRow(comment);
             } catch (err) {
                 // What a client wrote cannot be read or hashed.
                 logger.error(`comment author not recorded doc=${document.name}: ${err.message}`);
             }
-            found.push({ id, thread: "", sender: NOBODY, hash: "", ...credit });
+            found.push({ id, ...row });
         }
-        if (found.length) write(document.name, found);
+        if (found.length) write(document.name, found, there);
+    };
+
+    // The first connection to bring something new from a client id has it, from then on.
+    const claim = (document, structs, person) => {
+        const known = owners.get(document);
+        for (const { id, length, constructor } of structs) {
+            if (constructor === Y.Skip || known.has(id.client)) continue;
+            if (id.clock + length > Y.getState(document.store, id.client)) known.set(id.client, person);
+        }
     };
 
     // The words of each comment of `document` that can be confirmed, by the comment as `readThreads`
@@ -301,10 +338,13 @@ export function commentAuthors({ pool, logger, retryDelaysMs = RETRY_DELAYS_MS, 
             }
         },
 
-        /** Before a message from a connection is applied: note what a live edit carries. */
-        received(connection, message) {
+        /** Before a message from a connection is applied to `document`: note what it carries. */
+        received(connection, document, message) {
             try {
-                const values = liveValues(message);
+                const changes = owners.has(document) ? changesIn(message) : null;
+                if (!changes) return;
+                claim(document, changes.structs, userKey(connection.context?.userId));
+                const values = changes.live ? valuesIn(changes.structs) : [];
                 if (!values.length) return;
                 delivered.set(connection, [...(delivered.get(connection) ?? []), ...values].slice(-MAX_DELIVERED));
             } catch (err) {
@@ -317,15 +357,21 @@ export function commentAuthors({ pool, logger, retryDelaysMs = RETRY_DELAYS_MS, 
          * connection's person's; the server's own thread writes are the person genos-api named in the
          * comment. */
         watch(document) {
+            owners.set(document, new Map());
+            // What waits in the document for something else to arrive is nobody's.
+            const waiting = document.store.pendingStructs?.update;
+            if (waiting) claim(document, Y.decodeUpdateV2(waiting).structs, NOBODY);
             const threads = document.getMap(THREADS_ROOT);
             const there = [...threads.values()].flatMap(commentsOf).filter((comment) => comment instanceof Y.Map);
-            record(document, there, () => null);
+            record(document, there, (comment) => rowOf(comment), { there: true });
             threads.observeDeep((events, transaction) => {
-                const fromBrowser = transaction.origin instanceof Connection;
-                const byServer = transaction.origin === TRANSACTION_ORIGIN;
-                record(document, touchedComments(threads, events), (comment) =>
-                    fromBrowser || byServer ? credited(comment, transaction, fromBrowser) : null,
-                );
+                const origin =
+                    transaction.origin instanceof Connection
+                        ? "browser"
+                        : transaction.origin === TRANSACTION_ORIGIN
+                          ? "server"
+                          : null;
+                record(document, touchedComments(threads, events), (comment) => rowOf(comment, transaction, origin));
             });
         },
 

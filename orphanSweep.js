@@ -262,13 +262,18 @@ export async function sweep(options) {
     const result = await sweepDocuments(options);
     if (!options.apply) return result;
     const { yjsPool, graceDays = 30, now = () => new Date() } = options;
-    const { rows } = await yjsPool.query("SELECT to_regclass('yjs_comment_authors') AS t");
-    if (!rows[0]?.t) return result;
-    await yjsPool.query(
-        `DELETE FROM yjs_comment_authors a WHERE a.first_seen < $1
-         AND NOT EXISTS (SELECT 1 FROM yjs_documents d WHERE d.document_name = a.document_name)`,
-        [new Date(now().getTime() - graceDays * DAY_MS)],
-    );
+    try {
+        const { rows } = await yjsPool.query("SELECT to_regclass('yjs_comment_authors') AS t");
+        if (!rows[0]?.t) return result;
+        await yjsPool.query(
+            `DELETE FROM yjs_comment_authors a WHERE a.first_seen < $1
+             AND NOT EXISTS (SELECT 1 FROM yjs_documents d WHERE d.document_name = a.document_name)`,
+            [new Date(now().getTime() - graceDays * DAY_MS)],
+        );
+    } catch (err) {
+        // The documents are deleted by now, and that is what the run reports. The next run tries again.
+        result.recordsError = err;
+    }
     return result;
 }
 

@@ -414,7 +414,7 @@ export function accessHooks({
         // the rest.
         async beforeHandleMessage({ connection, document, update }) {
             // Before a viewer's comment is applied below, and Hocuspocus applies the rest.
-            authors?.received(connection, update);
+            authors?.received(connection, document, update);
             // An archived document takes no comment either (MIP-1938).
             if (connection.context?.archived) return;
             applyViewerComment({ connection, document, message: update, logger });
