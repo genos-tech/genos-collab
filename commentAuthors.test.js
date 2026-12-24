@@ -4,7 +4,7 @@
 
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { Hocuspocus } from "@hocuspocus/server";
+import { Connection, Hocuspocus } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import * as encoding from "lib0/encoding";
@@ -14,7 +14,7 @@ import * as Y from "yjs";
 
 import { commentAuthors, wordsHash } from "./commentAuthors.js";
 import { readThreads } from "./threadsRead.js";
-import { newStore, run } from "./threadsWrite.js";
+import { newStore, run, TRANSACTION_ORIGIN } from "./threadsWrite.js";
 import { applyViewerComment } from "./viewerComments.js";
 
 const ANNA = "11111111-1111-1111-1111-111111111111";
@@ -175,8 +175,8 @@ test("words another person changed stay unconfirmed", async () => {
 });
 
 // A thread with one comment, written into `doc` by hand, without the fields in `omit`.
-const byHand = (doc, userId, { id = "c9", thread = "t9", omit = [] } = {}) => {
-    const fields = Object.entries({ id, userId, body: said("by hand"), createdAt: 1 });
+const byHand = (doc, userId, { id = "c9", thread = "t9", text = "by hand", omit = [] } = {}) => {
+    const fields = Object.entries({ id, userId, body: said(text), createdAt: 1 });
     const list = new Y.Array();
     list.push([new Y.Map(fields.filter(([key]) => !omit.includes(key)))]);
     doc.getMap("threads").set(thread, new Y.Map(Object.entries({ id: thread, comments: list, createdAt: 1 })));
@@ -502,6 +502,95 @@ test("a comment from a client id somebody else used first is not credited", asyn
     sendUpdate(ben, Y.encodeStateAsUpdate(waits));
     await settle();
     assert.deepEqual(await confirmed(server, authors), [[BEN, false]]);
+});
+
+test("a person who only changed the words is not the sender of a comment that has no record", async () => {
+    const pool = fakePool();
+    const authors = commentAuthors({ pool, logger, ...FAST });
+    const server = await serve(authors);
+    const anna = await connect(server, ANNA);
+    const ben = await connect(server, BEN);
+    pool.break(2);
+    byHand(anna.doc, BEN);
+    await settle();
+    assert.equal(pool.rows.size, 0);
+    yComment(ben.doc, "t9").set("body", said("changed"));
+    await settle();
+    assert.deepEqual(await confirmed(server, authors), [[BEN, false]]);
+    assert.deepEqual([...pool.rows.values()].map((row) => row.sent_by), [""]);
+});
+
+test("an older stored document does not undo what is recorded of newer words", async () => {
+    const authors = commentAuthors({ pool: fakePool(), logger });
+    const before = await serve(authors);
+    const ben = await connect(before, BEN);
+    const threadId = await comment(ben, "first");
+    const older = Y.encodeStateAsUpdate(before.documents.get(NAME));
+    await ben.store.updateComment({ threadId, commentId: yComment(ben.doc, threadId).get("id"), comment: { body: said("newer") } });
+    await settle();
+    assert.deepEqual(await confirmed(before, authors), [[BEN, true]]);
+    ben.close();
+    const after = await serve(authors, older);
+    await connect(after, BEN, ben.doc);
+    await settle();
+    assert.equal(yComment(after.documents.get(NAME), threadId).get("body")[0].content, "newer");
+    assert.deepEqual(await confirmed(after, authors), [[BEN, true]]);
+});
+
+// A document with the record on it, and a way to apply a message the way the server does.
+const alone = (pool = fakePool()) => {
+    const authors = commentAuthors({ pool, logger, ...FAST });
+    const doc = new Y.Doc();
+    doc.name = NAME;
+    authors.watch(doc);
+    const as = (userId) => {
+        const connection = Object.assign(Object.create(Connection.prototype), { context: { userId } });
+        return (update) => {
+            const encoder = encoding.createEncoder();
+            encoding.writeVarString(encoder, NAME);
+            encoding.writeVarUint(encoder, 0);
+            encoding.writeVarUint(encoder, 2);
+            encoding.writeVarUint8Array(encoder, update);
+            authors.received(connection, doc, encoding.toUint8Array(encoder));
+            Y.applyUpdate(doc, update, connection);
+        };
+    };
+    const marks = async () => {
+        const sources = new Map();
+        const threads = await authors.confirm(NAME, readThreads(doc, sources), sources);
+        return threads.flatMap((t) => t.comments.map((c) => [c.body[0].content, c.confirmed === true]));
+    };
+    return { doc, as, marks };
+};
+
+test("words are compared with what was sent, also when edits arrive out of order", async () => {
+    const { doc, as, marks } = alone();
+    const [anna, ben] = [as(ANNA), as(BEN)];
+    const mine = new Y.Doc();
+    ben(changeOf(mine, () => mine.getArray("w").push([0])));
+    const first = changeOf(mine, () => mine.getArray("w").push([1]));
+    const start = copyOf(mine, mine.clientID);
+    const words = (from, text) => {
+        const copy = copyOf(from, mine.clientID);
+        return changeOf(copy, () => byHand(copy, BEN, { text }));
+    };
+    // Other words at the same place wait first, then Ben's own, then what both wait for.
+    anna(words(start, "other words"));
+    ben(words(start, "kind words"));
+    ben(first);
+    assert.equal(doc.getMap("threads").size, 1);
+    const [[text, yes]] = await marks();
+    assert.equal(yes, text === "kind words");
+});
+
+test("a later change by the server credits nobody with words that were there before it", async () => {
+    const { doc, as, marks } = alone();
+    doc.transact(() => byHand(doc, ANNA), TRANSACTION_ORIGIN);
+    const other = copyOf(doc, 5);
+    as(ANNA)(changeOf(other, () => yComment(other, "t9").set("userId", BEN)));
+    doc.transact(() => yComment(doc, "t9").set("id", "c8"), TRANSACTION_ORIGIN);
+    await settle();
+    assert.deepEqual(await marks(), [["by hand", false]]);
 });
 
 test("an open tab is still credited after the server restarted", async () => {
