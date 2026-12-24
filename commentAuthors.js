@@ -8,11 +8,13 @@
 // document is ever changed for it.
 //
 // A browser's live edit is not proof of who wrote what is in it: a browser also sends its whole local
-// copy that way, other people's words included. So a person is credited only with words that are new to
-// this server, that their own live edit carried as they stand, and that come from a Yjs client id which
-// their connection was the first to use here (`owners`); with a new comment, only when its id came the
-// same way. A comment that arrives any other way, or was there when the document was loaded, is recorded
-// as sent by nobody known, and a change of its words that nobody can be credited with is recorded too.
+// copy that way, other people's words included. What a person writes now comes from the Yjs client id
+// that their browser made for this one opening of the document, and names when it connects
+// (`sessionOf`). So a person is credited only with words that are new to this server, that their own
+// live edit carried as they stand, and that come from that client id; with a new comment, only when its
+// id came the same way. A comment that arrives any other way, or was there when the document was
+// loaded, is recorded as sent by nobody known, and a change of its words that nobody can be credited
+// with is recorded too.
 //
 // The record is written as a comment arrives, not with the delayed store. Once somebody else, or nobody
 // known, has changed a comment's words it stays unconfirmed. Every doubt (no record, a failed write,
@@ -23,6 +25,7 @@
 
 import { createHash } from "node:crypto";
 import { Connection, IncomingMessage, MessageType } from "@hocuspocus/server";
+import * as decoding from "lib0/decoding";
 import * as Y from "yjs";
 
 import { THREADS_ROOT } from "./serverOnlyMetadata.js";
@@ -31,8 +34,8 @@ import { TRANSACTION_ORIGIN } from "./threadsWrite.js";
 export const TABLE = "yjs_comment_authors";
 const MAX_ID_CHARS = 200;
 const MAX_USER_CHARS = 64;
-// y-protocols' sync sub-messages with changes: the answer to "what am I missing", and a live edit.
-const SYNC_STEP_2 = 1;
+// y-protocols' sync sub-messages: the question "what am I missing", and a live edit.
+const SYNC_STEP_1 = 0;
 const SYNC_UPDATE = 2;
 // How many of a connection's last values are remembered until their message is applied.
 const MAX_DELIVERED = 1000;
@@ -90,15 +93,23 @@ const commentsOf = (thread) => {
     return comments instanceof Y.Array ? comments.toArray() : [];
 };
 
-// What a message changes: every struct in it, and whether it is a live edit. Null when it changes nothing.
-function changesIn(message) {
+// A connection's message: `{type, step, body}`, `step` only for a sync message.
+function parsed(message) {
     const incoming = new IncomingMessage(message);
     incoming.readVarString(); // the document
     const type = incoming.readVarUint();
-    if (type !== MessageType.Sync && type !== MessageType.SyncReply) return null;
-    const step = incoming.readVarUint();
-    if (step !== SYNC_STEP_2 && step !== SYNC_UPDATE) return null;
-    return { live: step === SYNC_UPDATE, structs: Y.decodeUpdate(incoming.readVarUint8Array()).structs };
+    const sync = type === MessageType.Sync || type === MessageType.SyncReply;
+    return { type, step: sync ? incoming.readVarUint() : null, body: incoming };
+}
+
+// The one client id a presence message names as here, or null.
+function clientNamed({ type, body }) {
+    if (type !== MessageType.Awareness) return null;
+    const decoder = decoding.createDecoder(body.readVarUint8Array());
+    if (decoding.readVarUint(decoder) !== 1) return null;
+    const client = decoding.readVarUint(decoder);
+    decoding.readVarUint(decoder); // the clock
+    return JSON.parse(decoding.readVarString(decoder)) === null ? null : client;
 }
 
 // A value as it is remembered and compared: only what can be a comment's id or its words (a list of
@@ -139,10 +150,12 @@ export function touchedComments(threads, events) {
 }
 
 export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDelaysMs = RETRY_DELAYS_MS, readWaitMs = READ_WAIT_MS, stopWaitMs = STOP_WAIT_MS }) {
-    // Connection → the values its last live edits carried (`valuesIn`).
+    // Connection → `{client}`, the Yjs client id its browser writes with. The provider asks what it is
+    // missing and names that id right after, in one go. Any later presence message can name other
+    // people too (a browser passes on what it hears), so only that one counts.
+    const sessions = new WeakMap();
+    // Connection → the values its last live edits carried from that client id (`valuesIn`).
     const delivered = new WeakMap();
-    // Document → Yjs client id → the person whose connection first brought something new from it.
-    const owners = new WeakMap();
     // Document → rows waiting to be written, and the write that will take them.
     const queued = new Map();
     const writes = new Map();
@@ -237,14 +250,13 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
     // Writes started so far (a document's, or all), finished.
     const flush = (documentName) => (documentName === undefined ? tail : (writes.get(documentName) ?? Promise.resolve()));
 
-    // Whether `sender` put this entry into the document with this change.
-    const brought = (entry, sender, transaction, fromBrowser) => {
+    // Whether the person behind this change put this entry into the document with it.
+    const brought = (entry, transaction, fromBrowser) => {
         if (!entry) return false;
         const { client, clock, value } = entry;
-        const doc = transaction.doc;
         if (clock < (transaction.beforeState.get(client) ?? 0)) return false;
-        if (!fromBrowser) return client === doc.clientID;
-        if (owners.get(doc)?.get(client) !== sender) return false;
+        if (!fromBrowser) return client === transaction.doc.clientID;
+        // `delivered` holds nothing from another client id than the connection's own.
         const sent = (delivered.get(transaction.origin) ?? []).filter((v) => v.client === client && v.clock === clock);
         return sent.length > 0 && sent.at(-1).print === print(value);
     };
@@ -257,10 +269,10 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
         if (!origin) return row;
         const fromBrowser = origin === "browser";
         const sender = userKey(fromBrowser ? transaction.origin.context?.userId : comment.get("userId"));
-        if (!sender || sender.length > MAX_USER_CHARS || !brought(words, sender, transaction, fromBrowser)) return row;
+        if (!sender || sender.length > MAX_USER_CHARS || !brought(words, transaction, fromBrowser)) return row;
         row.wordsBy = sender;
         const thread = comment.parent?.parent?.get("id");
-        if (isStorableId(thread) && brought(entryOf(comment, "id"), sender, transaction, fromBrowser)) {
+        if (isStorableId(thread) && brought(entryOf(comment, "id"), transaction, fromBrowser)) {
             Object.assign(row, { thread, sentBy: sender });
         }
         return row;
@@ -283,13 +295,18 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
         if (found.length) write(document.name, found, there);
     };
 
-    // The first connection to bring something new from a client id has it, from then on.
-    const claim = (document, structs, person) => {
-        const known = owners.get(document);
-        for (const { id, length, constructor } of structs) {
-            if (constructor === Y.Skip || known.has(id.client)) continue;
-            if (id.clock + length > Y.getState(document.store, id.client)) known.set(id.client, person);
+    // Finds the client id of a connection, from the first messages it sends.
+    const sessionOf = (connection, message) => {
+        const session = sessions.get(connection);
+        if (session) {
+            if (session.client === undefined) {
+                session.client = null; // also when it cannot be read: only this message may name it
+                session.client = clientNamed(message);
+            }
+        } else if (message.step === SYNC_STEP_1) {
+            sessions.set(connection, {});
         }
+        return sessions.get(connection)?.client ?? null;
     };
 
     // The words of each comment of `document` that can be confirmed, by the comment as `readThreads`
@@ -339,13 +356,14 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
             }
         },
 
-        /** Before a message from a connection is applied to `document`: note what it carries. */
-        received(connection, document, message) {
+        /** Before a message from a connection is applied: note what it carries. */
+        received(connection, message) {
             try {
-                const changes = owners.has(document) ? changesIn(message) : null;
-                if (!changes) return;
-                claim(document, changes.structs, userKey(connection.context?.userId));
-                const values = changes.live ? valuesIn(changes.structs) : [];
+                const read = parsed(message);
+                const client = sessionOf(connection, read);
+                if (client === null || read.step !== SYNC_UPDATE) return;
+                const { structs } = Y.decodeUpdate(read.body.readVarUint8Array());
+                const values = valuesIn(structs.filter(({ id }) => id.client === client));
                 if (!values.length) return;
                 delivered.set(connection, [...(delivered.get(connection) ?? []), ...values].slice(-MAX_DELIVERED));
             } catch (err) {
@@ -358,10 +376,6 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
          * connection's person's; the server's own thread writes are the person genos-api named in the
          * comment. */
         watch(document) {
-            owners.set(document, new Map());
-            // What waits in the document for something else to arrive is nobody's.
-            const waiting = document.store.pendingStructs?.update;
-            if (waiting) claim(document, Y.decodeUpdateV2(waiting).structs, NOBODY);
             const threads = document.getMap(THREADS_ROOT);
             const there = [...threads.values()].flatMap(commentsOf).filter((comment) => comment instanceof Y.Map);
             record(document, there, (comment) => rowOf(comment), { there: true });

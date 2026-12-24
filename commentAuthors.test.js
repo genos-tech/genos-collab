@@ -80,7 +80,7 @@ const serve = async (authors, stored = null) => {
             return { userId: token };
         },
         async beforeHandleMessage({ connection, document, update }) {
-            authors.received(connection, document, update);
+            authors.received(connection, update);
             applyViewerComment({ connection, document, message: update, logger });
         },
         async afterLoadDocument({ document }) {
@@ -483,7 +483,7 @@ test("a change of words by nobody known is remembered when the server loses it",
     assert.deepEqual(await confirmed(after, authors), [[BEN, false]]);
 });
 
-test("a comment from a client id somebody else used first is not credited", async () => {
+test("a comment that comes with a person's edit from another client id is not credited to them", async () => {
     const authors = commentAuthors({ pool: fakePool(), logger });
     const server = await serve(authors);
     const anna = await connect(server, ANNA);
@@ -543,15 +543,34 @@ const alone = (pool = fakePool()) => {
     const doc = new Y.Doc();
     doc.name = NAME;
     authors.watch(doc);
-    const as = (userId) => {
+    // `names`: the client ids in each presence message that follows the opening question.
+    const as = (userId, ...names) => {
         const connection = Object.assign(Object.create(Connection.prototype), { context: { userId } });
-        return (update) => {
+        const send = (type, write) => {
             const encoder = encoding.createEncoder();
             encoding.writeVarString(encoder, NAME);
-            encoding.writeVarUint(encoder, 0);
-            encoding.writeVarUint(encoder, 2);
-            encoding.writeVarUint8Array(encoder, update);
-            authors.received(connection, doc, encoding.toUint8Array(encoder));
+            encoding.writeVarUint(encoder, type);
+            write(encoder);
+            authors.received(connection, encoding.toUint8Array(encoder));
+        };
+        const sync = (step, bytes) =>
+            send(0, (encoder) => {
+                encoding.writeVarUint(encoder, step);
+                encoding.writeVarUint8Array(encoder, bytes);
+            });
+        sync(0, new Uint8Array([0]));
+        for (const clients of names) {
+            const states = encoding.createEncoder();
+            encoding.writeVarUint(states, clients.length);
+            for (const client of clients) {
+                encoding.writeVarUint(states, client);
+                encoding.writeVarUint(states, 1);
+                encoding.writeVarString(states, "{}");
+            }
+            send(1, (encoder) => encoding.writeVarUint8Array(encoder, encoding.toUint8Array(states)));
+        }
+        return (update) => {
+            sync(2, update);
             Y.applyUpdate(doc, update, connection);
         };
     };
@@ -565,8 +584,8 @@ const alone = (pool = fakePool()) => {
 
 test("words are compared with what was sent, also when edits arrive out of order", async () => {
     const { doc, as, marks } = alone();
-    const [anna, ben] = [as(ANNA), as(BEN)];
     const mine = new Y.Doc();
+    const [anna, ben] = [as(ANNA, [5]), as(BEN, [mine.clientID])];
     ben(changeOf(mine, () => mine.getArray("w").push([0])));
     const first = changeOf(mine, () => mine.getArray("w").push([1]));
     const start = copyOf(mine, mine.clientID);
@@ -583,14 +602,78 @@ test("words are compared with what was sent, also when edits arrive out of order
     assert.equal(yes, text === "kind words");
 });
 
+test("only the client id a browser names as its own when it opens the document counts", async () => {
+    for (const [names, yes] of [
+        [[[7]], true],
+        [[[8], [7]], false],
+        [[[7, 8]], false],
+        [[[7, 8], [7]], false],
+        [[], false],
+    ]) {
+        const { as, marks } = alone();
+        const mine = copyOf(new Y.Doc(), 7);
+        as(BEN, ...names)(changeOf(mine, () => byHand(mine, BEN)));
+        assert.deepEqual(await marks(), [["by hand", yes]], JSON.stringify(names));
+    }
+});
+
 test("a later change by the server credits nobody with words that were there before it", async () => {
     const { doc, as, marks } = alone();
     doc.transact(() => byHand(doc, ANNA), TRANSACTION_ORIGIN);
     const other = copyOf(doc, 5);
-    as(ANNA)(changeOf(other, () => yComment(other, "t9").set("userId", BEN)));
+    as(ANNA, [5])(changeOf(other, () => yComment(other, "t9").set("userId", BEN)));
     doc.transact(() => yComment(doc, "t9").set("id", "c8"), TRANSACTION_ORIGIN);
     await settle();
     assert.deepEqual(await marks(), [["by hand", false]]);
+});
+
+test("what a server handed on without having it recorded is not credited to who brings it back", async () => {
+    const authors = commentAuthors({ pool: fakePool(), logger });
+    const before = await serve(authors);
+    const anna = await connect(before, ANNA);
+    // A comment in a thread that Anna has not sent yet.
+    const thread = copyOf(anna.doc, 5);
+    const first = changeOf(thread, () => byHand(thread, BEN, { omit: ["id", "userId", "body"] }));
+    const inIt = copyOf(thread, 6);
+    const waiting = changeOf(inIt, () => {
+        const comment = yComment(inIt, "t9");
+        for (const [key, value] of [["id", "c9"], ["userId", BEN], ["body", said("other words")]]) comment.set(key, value);
+    });
+    sendUpdate(anna, waiting);
+    await settle();
+    const viewer = await connect(before, VIEWER);
+    assert.ok(viewer.doc.store.pendingStructs);
+    viewer.close();
+    anna.close();
+    const after = await serve(authors);
+    const again = await connect(after, ANNA);
+    sendUpdate(again, first);
+    await settle();
+    Y.applyUpdate(viewer.doc, first);
+    const ben = await reopens(after, Y.encodeStateAsUpdate(viewer.doc));
+    await settle();
+    assert.equal(yComment(after.documents.get(NAME), "t9").get("body")[0].content, "other words");
+    assert.deepEqual(await confirmed(after, authors), [[BEN, false]]);
+    // Ben's own next comment is his.
+    await comment(ben, "mine");
+    assert.deepEqual((await confirmed(after, authors)).map(([, yes]) => yes).sort(), [false, true]);
+});
+
+test("an open tab is still credited when somebody else's browser brought its last edits back", async () => {
+    const authors = commentAuthors({ pool: fakePool(), logger });
+    const before = await serve(authors);
+    const anna = await connect(before, ANNA);
+    const ben = await connect(before, BEN);
+    const threadId = await comment(ben, "first");
+    anna.close();
+    ben.close();
+    const after = await serve(authors);
+    await connect(after, ANNA, anna.doc);
+    await settle();
+    const again = await connect(after, BEN, ben.doc);
+    await again.store.addComment({ threadId, comment: { body: said("second") } });
+    await settle();
+    assert.deepEqual(await confirmed(after, authors), [[BEN, true], [BEN, true]]);
 });
 
 test("an open tab is still credited after the server restarted", async () => {
