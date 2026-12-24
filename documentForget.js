@@ -25,7 +25,7 @@ export const FORGET_DOCUMENT_PATH = "/internal/documents/forget";
 export { INTERNAL_AUDIENCE };
 
 /** @returns {Promise<{status:number, body:object}>} never throws */
-export const handleForgetDocument = async ({ request, instance, pool, secret, logger }) => {
+export const handleForgetDocument = async ({ request, instance, pool, secret, logger, authors }) => {
     try {
         if (!secret) return { status: 503, body: { error: "internal endpoint disabled" } };
         if (request.method !== "POST") return { status: 405, body: { error: "method not allowed" } };
@@ -63,6 +63,7 @@ export const handleForgetDocument = async ({ request, instance, pool, secret, lo
         const open = instance.documents.get(documentName);
         if (open) await instance.unloadDocument(open);
         const result = await pool.query("DELETE FROM yjs_documents WHERE document_name = $1", [documentName]);
+        await authors?.forget(documentName);
         logger.info(`forget-document family=${parsed.family} deleted=${result.rowCount}`);
         return { status: 200, body: { deleted: result.rowCount } };
     } catch (err) {

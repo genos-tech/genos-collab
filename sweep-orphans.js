@@ -23,10 +23,12 @@ async function main() {
     }
     const { yjsPool, apiPool } = makePools(process.env, { apply: args.apply });
     try {
-        const { summary, deleted } = await sweep({ yjsPool, apiPool, ...args });
+        const { summary, deleted, recordsError, recordsDeleted } = await sweep({ yjsPool, apiPool, ...args });
         console.log(formatReport(summary, args));
         if (args.apply) console.log(`deleted: ${deleted}`);
         else if (summary.wouldDelete > 0) console.log("dry run: nothing was deleted. Re-run with --delete to remove the rows counted above.");
+        if (recordsError) console.error(`the comment author records of deleted documents were left: ${recordsError.message}`);
+        else if (recordsDeleted) console.log(`comment author records of deleted documents removed: ${recordsDeleted}`);
         return 0;
     } finally {
         await Promise.allSettled([yjsPool.end(), apiPool.end()]);

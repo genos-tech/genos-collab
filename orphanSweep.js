@@ -256,7 +256,41 @@ export async function plan({ yjsPool, apiPool, now, graceDays, includeSoftDelete
     });
 }
 
-export async function sweep({
+/** The sweep of the documents, then of the records of who sent their comments (commentAuthors.js): those
+ * whose document is gone and that are older than the grace period, whoever removed it. Records of more
+ * than `maxDelete` documents, or no document at all, means that the documents are what is missing: then
+ * every record stays. */
+export async function sweep(options) {
+    const result = await sweepDocuments(options);
+    if (!options.apply) return result;
+    const { yjsPool, graceDays = 30, maxDelete = 100, now = () => new Date() } = options;
+    try {
+        const { rows } = await yjsPool.query("SELECT to_regclass('yjs_comment_authors') AS t");
+        if (!rows[0]?.t) return result;
+        const gone = `a.first_seen < $1
+            AND NOT EXISTS (SELECT 1 FROM yjs_documents d WHERE d.document_name = a.document_name)`;
+        const cutoff = new Date(now().getTime() - graceDays * DAY_MS);
+        const found = await yjsPool.query(
+            `SELECT DISTINCT a.document_name AS name, EXISTS (SELECT 1 FROM yjs_documents) AS "anyLeft"
+             FROM yjs_comment_authors a WHERE ${gone} LIMIT $2`,
+            [cutoff, maxDelete + 1],
+        );
+        if (found.rows.length === 0) return result;
+        if (!found.rows[0].anyLeft) throw new SweepAbort("no document is stored at all");
+        if (found.rows.length > maxDelete) throw new SweepAbort(`they belong to more than ${maxDelete} documents`);
+        const deleted = await yjsPool.query(
+            `DELETE FROM yjs_comment_authors a WHERE ${gone} AND a.document_name = ANY($2::text[])`,
+            [cutoff, found.rows.map((row) => row.name)],
+        );
+        result.recordsDeleted = deleted.rowCount;
+    } catch (err) {
+        // The documents are deleted by now, and that is what the run reports. The next run tries again.
+        result.recordsError = err;
+    }
+    return result;
+}
+
+async function sweepDocuments({
     yjsPool,
     apiPool,
     apply = false,

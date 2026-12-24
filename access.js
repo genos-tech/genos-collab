@@ -326,6 +326,7 @@ export function accessHooks({
     recheckMs,
     logger,
     openRetryDelaysMs = OPEN_RETRY_DELAYS_MS,
+    authors,
 }) {
     // Django owns the document-name grammar (`views/note/collab_access_views.py`).
     // server.js used to parse the `my-note:` / `task-note:` / `chat-note:`
@@ -412,6 +413,8 @@ export function accessHooks({
         // instead when it is nothing but a comment, and let Hocuspocus refuse
         // the rest.
         async beforeHandleMessage({ connection, document, update }) {
+            // Before a viewer's comment is applied below, and Hocuspocus applies the rest.
+            authors?.received(connection, update);
             // An archived document takes no comment either (MIP-1938).
             if (connection.context?.archived) return;
             applyViewerComment({ connection, document, message: update, logger });
@@ -431,6 +434,12 @@ export function accessHooks({
                 // A document that cannot be watched is still served: this guard is not the access check.
                 logger.error(`could not watch comments doc=${document.name}: ${err.message}`);
             }
+            // Who sends each comment, kept outside the document (commentAuthors.js).
+            try {
+                authors?.watch(document);
+            } catch (err) {
+                logger.error(`could not record comment authors doc=${document.name}: ${err.message}`);
+            }
         },
 
         // Re-check open connections while the server is up.
@@ -446,6 +455,8 @@ export function accessHooks({
 
         async onDestroy() {
             recheck?.stop();
+            // A deploy stops the server: what waits to be recorded is written first.
+            await authors?.stop();
         },
     };
     return { hooks, sweep: () => recheck.sweep() };
