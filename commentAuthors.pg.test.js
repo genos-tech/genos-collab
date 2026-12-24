@@ -35,10 +35,10 @@ test("the table is made, the first sender is kept, and confirm and forget work",
             doc.transact(() => {
                 const list = new Y.Array();
                 list.push([new Y.Map(Object.entries({ id: "c1", userId, body: words }))]);
-                doc.getMap("threads").set("t1", new Y.Map([["comments", list]]));
+                doc.getMap("threads").set("t1", new Y.Map(Object.entries({ id: "t1", comments: list })));
             }, TRANSACTION_ORIGIN);
         const answer = async (userId, words) => {
-            const [thread] = await authors.confirm(doc.name, [{ comments: [{ id: "c1", userId, body: words }] }]);
+            const [thread] = await authors.confirm(doc.name, [{ id: "t1", comments: [{ id: "c1", userId, body: words }] }]);
             return thread.comments[0].confirmed === true;
         };
 
@@ -50,8 +50,10 @@ test("the table is made, the first sender is kept, and confirm and forget work",
         assert.equal(await answer("ben", "first"), true, "the same words again change nothing");
         write("anna", "second");
         assert.equal(await answer("anna", "second"), false, "the first sender is kept");
-        const { rows } = await pool.query(`SELECT sent_by, words_by, words_hash FROM ${TABLE}`);
-        assert.deepEqual(rows, [{ sent_by: "ben", words_by: "anna", words_hash: wordsHash("second") }]);
+        write("ben", "third");
+        assert.equal(await answer("ben", "third"), false, "nothing after somebody else's change");
+        const { rows } = await pool.query(`SELECT thread_id, sent_by, words_by, words_hash FROM ${TABLE}`);
+        assert.deepEqual(rows, [{ thread_id: "t1", sent_by: "ben", words_by: "anna", words_hash: wordsHash("second") }]);
 
         await authors.forget(doc.name);
         assert.equal((await pool.query(`SELECT 1 FROM ${TABLE}`)).rowCount, 0);

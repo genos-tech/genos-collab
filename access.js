@@ -413,6 +413,8 @@ export function accessHooks({
         // instead when it is nothing but a comment, and let Hocuspocus refuse
         // the rest.
         async beforeHandleMessage({ connection, document, update }) {
+            // Before a viewer's comment is applied below, and Hocuspocus applies the rest.
+            authors?.received(connection, update);
             // An archived document takes no comment either (MIP-1938).
             if (connection.context?.archived) return;
             applyViewerComment({ connection, document, message: update, logger });
@@ -453,6 +455,8 @@ export function accessHooks({
 
         async onDestroy() {
             recheck?.stop();
+            // A deploy stops the server: what waits to be recorded is written first.
+            await authors?.flush();
         },
     };
     return { hooks, sweep: () => recheck.sweep() };
