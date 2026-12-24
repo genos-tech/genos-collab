@@ -62,13 +62,17 @@ const anchorTexts = (doc) => {
     return anchors;
 };
 
+// A thread and a comment are maps. Browsers write them, so anything else can be there: it is no comment
+// and no thread, and it must not take the others down with it (MIP-3686).
+const isEntry = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
 /** The doc's comment threads, oldest first. Deleted comments keep their slot
- * with no body; a soft-deleted thread is left out. */
+ * with no body; a soft-deleted thread is left out, and so is what is not a thread or a comment. */
 export const readThreads = (doc) => {
     const anchors = anchorTexts(doc);
     const threads = [];
     for (const raw of Object.values(doc.getMap(THREADS_ROOT).toJSON())) {
-        if (!raw || typeof raw.id !== "string" || raw.deletedAt) continue;
+        if (!isEntry(raw) || typeof raw.id !== "string" || raw.deletedAt) continue;
         threads.push({
             id: raw.id,
             resolved: raw.resolved === true,
@@ -76,7 +80,7 @@ export const readThreads = (doc) => {
             resolvedAt: raw.resolved === true ? iso(raw.resolvedUpdatedAt) : null,
             createdAt: iso(raw.createdAt),
             anchorText: anchors.get(raw.id) ?? null,
-            comments: (Array.isArray(raw.comments) ? raw.comments : []).map((c) => {
+            comments: (Array.isArray(raw.comments) ? raw.comments : []).filter(isEntry).map((c) => {
                 // How a comment arrived (`{kind, app?}`, MIP-1759): only when the server wrote it.
                 const via = c.deletedAt ? null : readableVia(c.metadata);
                 return {
