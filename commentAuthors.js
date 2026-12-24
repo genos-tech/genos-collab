@@ -38,8 +38,9 @@ const SYNC_UPDATE = 2;
 const MAX_DELIVERED = 1000;
 // The sender of a comment that nobody can be credited with.
 const NOBODY = "";
-// How long one try of a write may take, the pauses between the tries, and how long a reader and a stop wait for the database. genos-api's
-// shortest wait for `read-threads` is 2 s, and the comments must still arrive in it.
+// How long one try of a write may take, the pauses between the tries, and how long a reader and a stop
+// wait for the database. genos-api's shortest wait for `read-threads` is 2 s, and the comments must
+// still arrive in it.
 const TRY_WAIT_MS = 10000;
 const RETRY_DELAYS_MS = [1000, 4000];
 const READ_WAIT_MS = 1000;
