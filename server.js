@@ -4,7 +4,7 @@ import { Database } from "@hocuspocus/extension-database";
 import pg from "pg";
 import { logger } from "./logger.js";
 import { REPLACE_BLOCKS_PATH, handleReplaceBlocks } from "./bodyReplace.js";
-import { commentAuthors } from "./commentAuthors.js";
+import { POOL_LIMITS, commentAuthors } from "./commentAuthors.js";
 import { READ_THREADS_PATH, handleReadThreads } from "./threadsRead.js";
 import { REPLY_THREAD_PATH, RESOLVE_THREAD_PATH, handleReplyThread, handleResolveThread } from "./threadsWrite.js";
 import { CREATE_THREAD_PATH, handleCreateThread } from "./threadsCreate.js";
@@ -124,16 +124,20 @@ try {
     process.exit(1);
 }
 
-const pool = new Pool({
+const database = {
     host: PG_HOST,
     port: parseInt(process.env.PG_PORT || "5432", 10),
     database: process.env.PG_DATABASE || "origin",
     user: process.env.PG_USER || "postgres",
     password: PG_PASSWORD,
     ssl,
-});
+};
+const pool = new Pool(database);
+const authorsPool = new Pool({ ...database, ...POOL_LIMITS });
+// An idle connection that breaks is replaced at the next use.
+authorsPool.on("error", (err) => logger.warn(`comment authors: database connection lost: ${err.message}`));
 
-const authors = commentAuthors({ pool, logger });
+const authors = commentAuthors({ pool: authorsPool, logger });
 
 async function ensureTable() {
     await pool.query(`

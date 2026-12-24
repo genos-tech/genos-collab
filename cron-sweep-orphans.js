@@ -124,11 +124,12 @@ export async function runScheduledSweep(env = process.env, deps = {}) {
     let apiPool;
     try {
         ({ yjsPool, apiPool } = makePoolsFn(env, { apply }));
-        const { summary, deleted, recordsError } = await sweepFn({ yjsPool, apiPool, apply, ...SCHEDULED_OPTIONS, ...(now ? { now } : {}) });
+        const { summary, deleted, recordsError, recordsDeleted } = await sweepFn({ yjsPool, apiPool, apply, ...SCHEDULED_OPTIONS, ...(now ? { now } : {}) });
         for (const line of formatReport(summary, { apply, ...SCHEDULED_OPTIONS }).split("\n")) {
             log.info(`sweep:orphans ${line}`);
         }
-        if (recordsError) log.warn(`sweep:orphans left the comment author records of deleted documents (${recordsError.code ?? recordsError.name})`);
+        if (recordsError) log.warn(`sweep:orphans left the comment author records of deleted documents (${recordsError instanceof SweepAbort ? recordsError.message : (recordsError.code ?? recordsError.name)})`);
+        if (recordsDeleted) log.info(`sweep:orphans comment author records of deleted documents removed: ${recordsDeleted}`);
         if (apply) log.info(`sweep:orphans deleted: ${deleted}`);
         else log.info("sweep:orphans dry run: nothing was deleted");
         log.info(`sweep:orphans cron finished ok (mode=${mode})`);

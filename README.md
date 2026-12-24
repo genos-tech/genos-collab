@@ -420,7 +420,8 @@ would delete more aborts whole), `--include-soft-deleted-tasks` (see below).
 Exit code 0 on success, 2 when a guard aborted the run, 1 on any other error.
 
 A run that deletes also removes the rows of `yjs_comment_authors` that are older than the grace period and
-whose document has no row in `yjs_documents`. `documents/forget` removes a document's rows at once.
+whose document has no row in `yjs_documents`, and prints how many. When they belong to more than
+`--max-delete` documents, or no document is stored at all, it leaves them and says so. `documents/forget` removes a document's rows at once.
 
 **What counts as an orphan.** Only these are ever deleted:
 

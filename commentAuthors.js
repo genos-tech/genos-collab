@@ -49,6 +49,16 @@ const RETRY_DELAYS_MS = [1000, 4000];
 const READ_WAIT_MS = 1000;
 const STOP_WAIT_MS = 5000;
 
+// The record has connections of its own, so that a table that does not answer never takes one from the
+// documents. The limits end a statement and free its connection before a try is given up.
+const STATEMENT_MS = TRY_WAIT_MS - 2000;
+export const POOL_LIMITS = {
+    max: 2,
+    statement_timeout: STATEMENT_MS,
+    query_timeout: STATEMENT_MS,
+    connectionTimeoutMillis: STATEMENT_MS,
+};
+
 // An id the table can hold exactly. A comment with any other is not recorded, so it is never confirmed,
 // and it does not stop the others from being recorded.
 const isStorableId = (id) =>
@@ -159,16 +169,17 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
     // Document → rows waiting to be written, and the write that will take them.
     const queued = new Map();
     const writes = new Map();
-    // One write after another: they land in order and take one database connection, never the whole
-    // pool. Rows that arrive while a document's write waits join it.
+    // One write after another: they land in order and take one database connection. Rows that arrive
+    // while a document's write waits join it.
     let tail = Promise.resolve();
 
-    // The table, made once. After a failure the next use tries again: two servers that start together can
+    // The table, made once. After a failure, or no answer in time, the next use tries again: two servers that start together can
     // both try to make it, and the database may be away.
     let made = null;
     const table = () => {
-        made ??= pool
-            .query(
+        made ??= within(
+            tryWaitMs,
+            pool.query(
                 `CREATE TABLE IF NOT EXISTS ${TABLE} (
                     document_name VARCHAR(255) NOT NULL,
                     comment_id VARCHAR(${MAX_ID_CHARS}) NOT NULL,
@@ -179,11 +190,11 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
                     first_seen TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
                     PRIMARY KEY (document_name, comment_id)
                 )`,
-            )
-            .catch((err) => {
-                made = null;
-                throw err;
-            });
+            ),
+        ).catch((err) => {
+            made = null;
+            throw err;
+        });
         return made;
     };
 

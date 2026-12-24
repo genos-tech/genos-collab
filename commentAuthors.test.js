@@ -400,6 +400,17 @@ test("a write is tried again when the database was away for a moment", async () 
     assert.deepEqual(await confirmed(server, authors), [[ANNA, true], [ANNA, true]]);
 });
 
+test("a table whose first try gets no answer is tried again", async () => {
+    const pool = fakePool();
+    const authors = commentAuthors({ pool, logger, ...FAST });
+    pool.hang(1);
+    await authors.ensureTable();
+    const server = await serve(authors);
+    const anna = await connect(server, ANNA);
+    await comment(anna, "first");
+    assert.deepEqual(await confirmed(server, authors), [[ANNA, true]]);
+});
+
 test("changes that wait for one write are recorded in the order they came", async () => {
     const pool = fakePool();
     const authors = commentAuthors({ pool, logger, tryWaitMs: 5000, retryDelaysMs: [600], readWaitMs: 3000 });

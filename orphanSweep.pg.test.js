@@ -10,7 +10,9 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { promisify } from "node:util";
 import pg from "pg";
 import { SweepAbort, poolConfig, sweep } from "./orphanSweep.js";
 
@@ -194,6 +196,14 @@ test("the records of who sent comments go with a document that is gone, after th
     assert.equal((await left()).length, 4, "a dry run leaves every row");
     await runSweep({ apply: true });
     assert.deepEqual(await left(), ["my-note:1", "my-note:10"]);
+    await record("my-note:20", 900);
+    await record("my-note:21", 900);
+    const capped = await runSweep({ apply: true, maxDelete: 1 });
+    assert.match(capped.recordsError.message, /more than 1 documents/);
+    await exec("DELETE FROM yjs_documents");
+    const empty = await runSweep({ apply: true });
+    assert.match(empty.recordsError.message, /no document is stored/);
+    assert.equal((await left()).length, 4, "records stay when it is the documents that are missing");
     await exec("DROP TABLE yjs_comment_authors");
     await runSweep({ apply: true });
 });
@@ -206,6 +216,21 @@ test("a restored task keeps its document even when an old DELETED activity exist
     const res = await runSweep({ apply: true, includeSoftDeletedTasks: true });
     assert.equal(res.deleted, 0);
     assert.deepEqual(await names(), ["task-body:2"]);
+});
+
+test("the command line says what a run did", { skip }, async () => {
+    await reset();
+    await seedParents();
+    await doc("my-note:1", 900);
+    await doc("my-note:8", 900);
+    const cli = async (...args) => (await promisify(execFile)(process.execPath, ["sweep-orphans.js", ...args], { env: { ...process.env, ...env } })).stdout;
+    const dry = await cli();
+    assert.match(dry, /dry run: nothing was deleted/);
+    assert.doesNotMatch(dry, /^deleted:/m);
+    const applied = await cli("--delete");
+    assert.match(applied, /^deleted: 1$/m);
+    assert.doesNotMatch(applied, /dry run: nothing/);
+    assert.deepEqual(await names(), ["my-note:1"]);
 });
 
 test("the cap aborts the whole delete", { skip }, async () => {
