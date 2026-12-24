@@ -8,7 +8,7 @@ WORKDIR /app
 # one stored on the Railway service.
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
-COPY server.js logger.js logRedaction.js bodyReplace.js codeBlockLanguage.js threadsRead.js threadsWrite.js threadsCreate.js blockEdit.js access.js tokenVerify.js viewerComments.js serverOnlyMetadata.js transport.js documentForget.js floodLimits.js securityHeaders.js orphanSweep.js sweep-orphans.js cron-sweep-orphans.js ./
+COPY server.js logger.js logRedaction.js bodyReplace.js codeBlockLanguage.js threadsRead.js threadsWrite.js threadsCreate.js threadsDelete.js blockEdit.js access.js tokenVerify.js viewerComments.js serverOnlyMetadata.js transport.js documentForget.js floodLimits.js securityHeaders.js orphanSweep.js sweep-orphans.js cron-sweep-orphans.js ./
 EXPOSE 8891
 # Node's heap size, chosen for the service's 500 MB memory limit. Change the two together.
 ENV NODE_OPTIONS=--max-old-space-size=384
