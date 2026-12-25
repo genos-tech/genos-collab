@@ -8,8 +8,8 @@
 // Safety: it only deletes a document whose PARENT ROW IS GONE (the same `FAMILIES` lookup the
 // sweep uses), so a bad or forged call cannot erase a live note, and a failed lookup answers 500,
 // never "gone". A task that was emptied but kept its row (its number is the project's highest) is
-// accepted only when the row carries the scrub signature (is_deleted, title "(deleted)", no
-// content, and one system history row); a soft-deleted task that can still be restored answers 409.
+// accepted only when the row carries the scrub signature (is_deleted, title "(deleted)", nobody's
+// name on it, and one system history row; never the body, which this login may not read); a soft-deleted task that can still be restored answers 409.
 //
 // Order matters: open editors are closed and the document is unloaded FIRST, because unloading
 // stores the state, and only then is the row deleted. Deleting first would let the unload write it
@@ -40,16 +40,16 @@ export const handleForgetDocument = async ({ request, instance, pool, secret, lo
         const parent =
             kind === "task"
                 ? await pool.query(
-                      `SELECT is_deleted, title, (content IS NULL) AS empty FROM ${table} WHERE ${idColumn} = $1::bigint LIMIT 1`,
+                      `SELECT is_deleted, title, (reporter_id IS NULL AND assignee_id IS NULL) AS nobodys FROM ${table} WHERE ${idColumn} = $1::bigint LIMIT 1`,
                       [parsed.id],
                   )
                 : await pool.query(`SELECT 1 FROM ${table} WHERE ${idColumn} = $1::bigint LIMIT 1`, [parsed.id]);
         // A task row that force delete emptied but had to keep (its number is the project's
         // highest) has this signature; nothing else does, so the caller is not trusted (MIP-1942).
-        const scrubbed = (row) => kind === "task" && row.is_deleted === true && row.title === SCRUBBED_TITLE && row.empty === true;
+        const scrubbed = (row) => kind === "task" && row.is_deleted === true && row.title === SCRUBBED_TITLE && row.nobodys === true;
         if (parent.rows.length > 0) {
             if (!scrubbed(parent.rows[0])) throw new HttpError(409, "parent still exists");
-            // The title and the empty column could be set by anyone; the scrub also leaves exactly
+            // The title could be set by anyone; the scrub also leaves exactly
             // one history row, the system's "status Deleted" (`force_delete._scrub`).
             const history = await pool.query(
                 `SELECT count(*)::int AS n, COALESCE(bool_and(actor_id IS NULL), false) AS system FROM ${ACTIVITY_TABLE} WHERE task_id = $1::bigint`,
