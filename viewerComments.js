@@ -11,8 +11,8 @@
 // So "read-only" can't mean "no updates at all" without breaking comments.
 // It means: an update from a viewer is applied only if, once applied, the
 // document reads exactly as before apart from those two things, and what
-// changed in the threads is something the editor lets this person do: write
-// and change comments of their own, react, resolve, delete.
+// changed in the threads is something the editor lets this person do: write,
+// change and delete comments of their own, react, resolve.
 //
 // The test is on CONTENT, not on the update's encoding: apply the update to
 // a throwaway copy and compare what the document says, before and after,
@@ -165,10 +165,19 @@ const THREAD_STATE = ["resolved", "resolvedUpdatedAt", "resolvedBy", "updatedAt"
 // What changing one's own comment writes, besides its reactions.
 const OWN_COMMENT = ["body", "metadata", "updatedAt", "deletedAt"];
 
-// May `me` make this change? As the editor has it for a viewer today: anybody
-// may resolve, reopen and delete; words, and the name on them, are one's own.
+// May `me` make this change? As the editor has it for a viewer: anybody may
+// resolve and reopen; a comment, its words and the name on them are one's own,
+// to delete too (Ken, 2026-12-25; genos-frontend `noteCommentAuth.ts`).
 function mayChangeThreads(before, after, me) {
     if (before.strays !== after.strays) return false;
+    for (const [id, was] of before.threads) {
+        const now = after.threads.get(id);
+        if (now?.odd !== undefined || (now && was.odd !== undefined)) continue; // compared below
+        if (was.odd !== undefined) return false;
+        for (const [commentId, comment] of was.comments) {
+            if (!now?.comments.has(commentId) && !mayRemoveComment(comment, me)) return false;
+        }
+    }
     for (const [id, now] of after.threads) {
         const was = before.threads.get(id);
         if (now.odd !== undefined || was?.odd !== undefined) {
@@ -184,6 +193,10 @@ function mayChangeThreads(before, after, me) {
     }
     return true;
 }
+
+// One's own, or one that was deleted before and only kept its place.
+const mayRemoveComment = (was, me) =>
+    was.odd === undefined && ((me !== "" && was.by === me) || was.fields.has("deletedAt"));
 
 function mayChangeComment(was, now, me) {
     if (now.odd !== undefined || was?.odd !== undefined) return now.odd === was?.odd;

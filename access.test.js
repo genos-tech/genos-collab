@@ -665,8 +665,10 @@ test("isCommentOnlyUpdate: words and the name on them are one's own", async () =
         "changing one's own comment": ({ store }) =>
             store.updateComment({ threadId, commentId: mine, comment: { body: [], metadata: { a: 1 } } }),
         "deleting one's own comment": ({ store }) => store.deleteComment({ threadId, commentId: mine }),
-        "deleting another's comment": ({ store }) => store.deleteComment(again),
-        "deleting a thread": ({ store }) => store.deleteThread({ threadId }),
+        "starting a thread and deleting it": async ({ store }) => {
+            const { id } = await store.createThread({ initialComment: { body: words } });
+            await store.deleteThread({ threadId: id });
+        },
         "resolving": ({ store }) => store.resolveThread({ threadId }),
         "resolving and reopening": async ({ store }) => {
             await store.resolveThread({ threadId });
@@ -692,6 +694,10 @@ test("isCommentOnlyUpdate: words and the name on them are one's own", async () =
         "the time of another's comment": ({ comments }) => comments.get(0).set("createdAt", 1),
         "another's comment marked as deleted": ({ comments }) => comments.get(0).set("deletedAt", 1),
         "another's comment without its words": ({ comments }) => comments.get(0).delete("body"),
+        "deleting another's comment": ({ store }) => store.deleteComment(again),
+        "deleting a thread with another's comment": ({ store }) => store.deleteThread({ threadId }),
+        "every comment taken out of a thread": ({ comments }) => comments.delete(0, comments.length),
+        "all threads taken out": ({ threads }) => threads.clear(),
         "another's reaction taken away": ({ comments }) => comments.get(0).get("reactionsByUser").clear(),
         "all reactions replaced": ({ comments }) => comments.get(0).set("reactionsByUser", new Y.Map()),
         "a reaction in another name": ({ doc }) => storeOf(doc, "other").addReaction({ ...again, emoji: "y" }),
@@ -722,6 +728,13 @@ test("isCommentOnlyUpdate: words and the name on them are one's own", async () =
     };
     for (const [what, change] of Object.entries(allowed)) assert.equal(await check(change), true, what);
     for (const [what, change] of Object.entries(refused)) assert.equal(await check(change), false, what);
+    // A thread that holds only one's own comments, and ones deleted before, is one's own to delete.
+    const own = (await storeOf(base, "v").createThread({ initialComment: { body: words } })).id;
+    const reply = (await theirs.addComment({ threadId: own, comment: { body: words } })).id;
+    const removeOwn = ({ store }) => store.deleteThread({ threadId: own });
+    assert.equal(await check(removeOwn), false, "a thread with another's reply");
+    await theirs.deleteComment({ threadId: own, commentId: reply, softDelete: true });
+    assert.equal(await check(removeOwn), true, "a thread whose other comments were deleted");
     // The same person in the other spelling of a user id; and nobody.
     const id = "33333333-3333-3333-3333-333333333333";
     const newThread = (me) => ({ doc }) => storeOf(doc, me).createThread({ initialComment: { body: words } });
