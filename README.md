@@ -291,6 +291,7 @@ prefix; forgetting to costs availability, not confidentiality.
 | `COLLAB_CONNECTS_PER_MINUTE` | `120` | Connection attempts per client address per minute; over it the address is refused for `COLLAB_CONNECT_BAN_SECONDS`. `0` = off. |
 | `COLLAB_CONNECT_BAN_SECONDS` | `120` | How long an address that went over stays refused. |
 | `COLLAB_TRUSTED_PROXY_HOPS` | `1` | Proxies in front of this server (Railway's edge is one). The client address is the `X-Forwarded-For` entry that many places from the right, so a client cannot choose it. `0` = use the socket's own address. |
+| `TRUST_CLOUDFLARE_IP` | off | `1` when every connection comes through our Cloudflare zone. The client address is then `CF-Connecting-IP`, believed only when the last `X-Forwarded-For` entry is inside a published Cloudflare range ([`cloudflare.js`](cloudflare.js)). Check the range list with `node scripts/check-cloudflare-ranges.mjs`. |
 
 **A database login of its own (MIP-3828).** The server needs its two tables and a few columns that
 tell whether a document's note or task still exists. `ownLogin.js` makes the login `genos_collab` with
