@@ -292,6 +292,20 @@ prefix; forgetting to costs availability, not confidentiality.
 | `COLLAB_CONNECT_BAN_SECONDS` | `120` | How long an address that went over stays refused. |
 | `COLLAB_TRUSTED_PROXY_HOPS` | `1` | Proxies in front of this server (Railway's edge is one). The client address is the `X-Forwarded-For` entry that many places from the right, so a client cannot choose it. `0` = use the socket's own address. |
 
+**A database login of its own (MIP-3828).** The server needs its two tables and a few columns that
+tell whether a document's note or task still exists. `ownLogin.js` makes the login `genos_collab` with
+exactly those rights (the list is `READS` in that file), so this service can read no accounts, chats,
+files or keys. Run it once as the tables' owner, and again whenever `READS` changes; it can be repeated:
+
+```
+PG_HOST=... PG_USER=<owner> PG_PASSWORD=... OWN_LOGIN_PASSWORD=<at least 24 characters> node ownLogin.js
+```
+
+Then set `PG_USER=genos_collab` and that password on this service; the orphan sweep takes both from it.
+The way back is the old `PG_USER` and `PG_PASSWORD`. A query that names a new column of genos-api's
+tables is refused until `READS` has it and the script has run: do that before the release. Start the
+server once as the owner on an empty database, because the login may not create tables.
+
 The image sets `NODE_OPTIONS=--max-old-space-size=384` for a 500 MB container. Change the heap size
 together with the service's memory limit.
 

@@ -179,7 +179,8 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
     const table = () => {
         made ??= within(
             tryWaitMs,
-            pool.query(
+            // Asked for first, as in server.js: a login of its own may not create tables.
+            pool.query(`SELECT to_regclass('${TABLE}') AS there`).then(({ rows }) => rows[0]?.there || pool.query(
                 `CREATE TABLE IF NOT EXISTS ${TABLE} (
                     document_name VARCHAR(255) NOT NULL,
                     comment_id VARCHAR(${MAX_ID_CHARS}) NOT NULL,
@@ -190,7 +191,7 @@ export function commentAuthors({ pool, logger, tryWaitMs = TRY_WAIT_MS, retryDel
                     first_seen TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
                     PRIMARY KEY (document_name, comment_id)
                 )`,
-            ),
+            )),
         ).catch((err) => {
             made = null;
             throw err;

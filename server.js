@@ -140,7 +140,10 @@ authorsPool.on("error", (err) => logger.warn(`comment authors: database connecti
 const authors = commentAuthors({ pool: authorsPool, logger });
 
 async function ensureTable() {
-    await pool.query(`
+    // Asked for first: a login with only the rights it needs (ownLogin.js) may not create tables,
+    // and Postgres refuses CREATE TABLE IF NOT EXISTS then even when the table is there.
+    const { rows } = await pool.query("SELECT to_regclass('yjs_documents') AS there");
+    if (!rows[0]?.there) await pool.query(`
     CREATE TABLE IF NOT EXISTS yjs_documents (
       document_name VARCHAR(255) PRIMARY KEY,
       data BYTEA NOT NULL,

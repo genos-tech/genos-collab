@@ -68,7 +68,7 @@ test("a document whose parent still exists is refused and kept", async () => {
     assert.equal(f.calls.length, 0);
 });
 
-const scrubbedTask = { is_deleted: true, title: "(deleted)", empty: true };
+const scrubbedTask = { is_deleted: true, title: "(deleted)", nobodys: true };
 
 test("a task body whose row was scrubbed (force delete of the highest-numbered task) is deleted (MIP-1942)", async () => {
     const f = fakes({ parentRows: [scrubbedTask] });
@@ -80,7 +80,7 @@ test("a task body whose row was scrubbed (force delete of the highest-numbered t
 test("a soft-deleted task that can still be restored keeps its body (409) (MIP-1942)", async () => {
     for (const row of [
         { ...scrubbedTask, title: "Real title" },
-        { ...scrubbedTask, empty: false },
+        { ...scrubbedTask, nobodys: false },
         { ...scrubbedTask, is_deleted: false },
     ]) {
         const f = fakes({ parentRows: [row] });
