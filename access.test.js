@@ -595,7 +595,6 @@ test("isCommentOnlyUpdate: comments, threads and nothing else", async () => {
             await comment(d, "v");
             await comment(d, "v", "new");
         },
-        "a reply or resolve (threads only)": (d) => d.getMap("threads").set("t", "x"),
         "nothing": () => {},
     };
     const refused = {
@@ -617,23 +616,144 @@ test("isCommentOnlyUpdate: comments, threads and nothing else", async () => {
         "a new root map": (d) => d.getMap("other").set("a", 1),
         "a new root text": (d) => d.getText("other").insert(0, "x"),
         "a new root fragment": (d) => d.getXmlFragment("other").insert(0, [new Y.XmlText("x")]),
+        "something in the threads that is no thread": (d) => d.getMap("threads").set("t", "x"),
     };
     for (const [what, change] of Object.entries(allowed)) {
-        assert.equal(isCommentOnlyUpdate(base, await delta(change)), true, what);
+        assert.equal(isCommentOnlyUpdate(base, await delta(change), "v"), true, what);
     }
     for (const [what, change] of Object.entries(refused)) {
-        assert.equal(isCommentOnlyUpdate(base, await delta(change)), false, what);
+        assert.equal(isCommentOnlyUpdate(base, await delta(change), "v"), false, what);
     }
     // An update whose structs can't integrate yet would be applied later,
     // unchecked.
     const replica = new Y.Doc();
     Y.applyUpdate(replica, Y.encodeStateAsUpdate(base));
-    replica.getMap("threads").set("a", 1);
+    await comment(replica, "v");
     const gap = Y.encodeStateVector(replica);
-    replica.getMap("threads").set("b", 2);
-    assert.equal(isCommentOnlyUpdate(base, Y.encodeStateAsUpdate(replica, gap)), false, "an update with a gap");
-    assert.equal(isCommentOnlyUpdate(base, new Uint8Array([1, 2, 3, 4, 5])), false, "garbage");
+    await comment(replica, "v");
+    assert.equal(isCommentOnlyUpdate(base, Y.encodeStateAsUpdate(replica, gap), "v"), false, "an update with a gap");
+    assert.equal(isCommentOnlyUpdate(base, new Uint8Array([1, 2, 3, 4, 5]), "v"), false, "garbage");
     assert.equal(base.getMap("threads").size, 0, "the document checked against is never changed");
+});
+
+test("isCommentOnlyUpdate: words and the name on them are one's own", async () => {
+    const base = blocksToYDoc(editor, [{ type: "paragraph", content: "hello brave new world" }], FRAGMENT);
+    const storeOf = (doc, userId) =>
+        new YjsThreadStore(userId, doc.getMap("threads"), new DefaultThreadStoreAuth(userId, "editor"));
+    const words = [{ type: "paragraph", content: "changed" }];
+    const theirs = storeOf(base, "other");
+    const threadId = (await theirs.createThread({ initialComment: { body: words } })).id;
+    const theirComment = theirs.getThread(threadId).comments[0].id;
+    await theirs.addReaction({ threadId, commentId: theirComment, emoji: "x" });
+    const mine = (await storeOf(base, "v").addComment({ threadId, comment: { body: words } })).id;
+
+    const check = async (change, me = "v") => {
+        const replica = new Y.Doc();
+        Y.applyUpdate(replica, Y.encodeStateAsUpdate(base));
+        const sv = Y.encodeStateVector(replica);
+        const threads = replica.getMap("threads");
+        const thread = threads.get(threadId);
+        await change({ doc: replica, store: storeOf(replica, "v"), threads, thread, comments: thread.get("comments") });
+        return isCommentOnlyUpdate(base, Y.encodeStateAsUpdate(replica, sv), me);
+    };
+    const again = { threadId, commentId: theirComment };
+
+    // What the editor's own store does for a viewer.
+    const allowed = {
+        "a new thread": ({ store }) => store.createThread({ initialComment: { body: words } }),
+        "a reply": ({ store }) => store.addComment({ threadId, comment: { body: words } }),
+        "changing one's own comment": ({ store }) =>
+            store.updateComment({ threadId, commentId: mine, comment: { body: [], metadata: { a: 1 } } }),
+        "deleting one's own comment": ({ store }) => store.deleteComment({ threadId, commentId: mine }),
+        "deleting another's comment": ({ store }) => store.deleteComment(again),
+        "deleting a thread": ({ store }) => store.deleteThread({ threadId }),
+        "resolving": ({ store }) => store.resolveThread({ threadId }),
+        "resolving and reopening": async ({ store }) => {
+            await store.resolveThread({ threadId });
+            await store.unresolveThread({ threadId });
+        },
+        "a reaction": ({ store }) => store.addReaction({ ...again, emoji: "y" }),
+        "a reaction put and taken back": async ({ store }) => {
+            await store.addReaction({ ...again, emoji: "y" });
+            await store.deleteReaction({ ...again, emoji: "y" });
+        },
+    };
+    const copyOf = (comments, i) => {
+        const copy = new Y.Map();
+        for (const [key, value] of comments.get(i)) {
+            if (!(value instanceof Y.AbstractType)) copy.set(key, value);
+        }
+        copy.set("reactionsByUser", new Y.Map());
+        return copy;
+    };
+    const refused = {
+        "another's words": ({ comments }) => comments.get(0).set("body", words.concat(words)),
+        "the name on another's comment": ({ comments }) => comments.get(0).set("userId", "v"),
+        "the time of another's comment": ({ comments }) => comments.get(0).set("createdAt", 1),
+        "another's comment marked as deleted": ({ comments }) => comments.get(0).set("deletedAt", 1),
+        "another's comment without its words": ({ comments }) => comments.get(0).delete("body"),
+        "another's reaction taken away": ({ comments }) => comments.get(0).get("reactionsByUser").clear(),
+        "all reactions replaced": ({ comments }) => comments.get(0).set("reactionsByUser", new Y.Map()),
+        "a reaction in another name": ({ doc }) => storeOf(doc, "other").addReaction({ ...again, emoji: "y" }),
+        "a reply in another name": ({ doc }) => storeOf(doc, "other").addComment({ threadId, comment: { body: words } }),
+        "a thread in another name": ({ doc }) => storeOf(doc, "other").createThread({ initialComment: { body: words } }),
+        "resolving in another name": ({ doc }) => storeOf(doc, "other").resolveThread({ threadId }),
+        "one's own comment given another name": ({ comments }) => comments.get(1).set("userId", "other"),
+        "another's comment deleted and written again": ({ comments }) => {
+            const copy = copyOf(comments, 0);
+            copy.set("body", []);
+            comments.delete(0);
+            comments.insert(0, [copy]);
+        },
+        "the whole thread replaced by a changed copy": ({ threads, thread, comments }) => {
+            const list = new Y.Array();
+            list.push([copyOf(comments, 0)]);
+            const copy = new Y.Map([["id", thread.get("id")], ["comments", list]]);
+            threads.set(threadId, copy);
+        },
+        "a thread turned into a plain object": ({ threads, thread }) => threads.set(threadId, thread.toJSON()),
+        "the comments turned into a plain list": ({ thread }) => thread.set("comments", thread.toJSON().comments),
+        "a comment that is a plain object": ({ comments }) => comments.push([{ id: "n", userId: "v", body: [] }]),
+        "the id of a thread": ({ thread }) => thread.set("id", "n"),
+        "one's own words and another's": ({ comments }) => {
+            comments.get(1).set("body", []);
+            comments.get(0).set("body", []);
+        },
+    };
+    for (const [what, change] of Object.entries(allowed)) assert.equal(await check(change), true, what);
+    for (const [what, change] of Object.entries(refused)) assert.equal(await check(change), false, what);
+    // The same person in the other spelling of a user id; and nobody.
+    const id = "33333333-3333-3333-3333-333333333333";
+    const newThread = (me) => ({ doc }) => storeOf(doc, me).createThread({ initialComment: { body: words } });
+    assert.equal(await check(newThread(id), id.replaceAll("-", "").toUpperCase()), true, "another spelling");
+    assert.equal(await check(newThread(id), undefined), false, "no user");
+    assert.equal(await check(newThread(undefined), undefined), false, "no user and no name");
+});
+
+test("a viewer's change to another person's comment is refused, and their own comment still arrives", async () => {
+    const name = seedNote();
+    grant(name, "viewer", 3);
+    grant(name, "ed", 2);
+    const author = await open(name, "ed");
+    const threadId = await comment(author.doc, "ed");
+    await settled(author.provider);
+    const tab = await open(name, "viewer");
+    const wordsOf = (doc) => JSON.stringify(doc.getMap("threads").toJSON()[threadId].comments.map((c) => c.body));
+    const before = wordsOf(author.doc);
+
+    tab.doc.getMap("threads").get(threadId).get("comments").get(0).set("body", ["HACKED"]);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(wordsOf(server.documents.get(name)), before);
+    assert.equal(wordsOf(author.doc), before);
+    assert.deepEqual(tab.events.closes, [], "the note stays open");
+    tab.close();
+
+    const second = await open(name, "viewer");
+    const own = await comment(second.doc, "viewer");
+    await settled(second.provider);
+    await until("the author to receive the comment", () => author.doc.getMap("threads").has(own));
+    second.close();
+    author.close();
 });
 
 // ---------------------------------------------------------------------------
@@ -812,23 +932,50 @@ function fakeInstance(documents) {
     const closed = [];
     const instance = {
         documents: new Map(
-            documents.map((name) => [
-                name,
-                {
-                    name,
-                    getConnections: () => [
-                        {
-                            context: { userId: "u", token: `t-${name}` },
-                            readOnly: false,
-                            close: (why) => closed.push([name, why.code]),
-                        },
-                    ],
-                },
-            ]),
+            documents.map((name) => {
+                const connection = {
+                    context: { userId: "u", token: `t-${name}` },
+                    readOnly: false,
+                    close: (why) => closed.push([name, why.code]),
+                };
+                return [name, { name, getConnections: () => [connection] }];
+            }),
         ),
     };
     return { instance, closed };
 }
+
+test("a connection whose checks are refused for too many requests closes after three in a row", async () => {
+    for (const batched of [true, false]) {
+        const log = recorder();
+        const { instance, closed } = fakeInstance(["my-note:1"]);
+        let status = 429;
+        const body = () => (batched ? { results: { "my-note:1": { status: 200, body: { role_id: 2 } } } } : { role_id: 2 });
+        const ask = {
+            baseUrl: "http://x",
+            token: "t",
+            fetchImpl: async () => new Response(JSON.stringify(status === 200 ? body() : {}), { status }),
+        };
+        const sweeper = startAccessRecheck({
+            instance,
+            check: (documentName) => checkAccess({ ...ask, documentName }),
+            checkMany: batched ? (documentNames) => checkAccessBatch({ ...ask, documentNames }) : undefined,
+            intervalMs: 3_600_000,
+            logger: log,
+        });
+        const answers = async (...statuses) => {
+            for (status of statuses) await sweeper.sweep();
+        };
+        await answers(429, 429, 200, 429, 429);
+        assert.deepEqual(closed, [], "a real answer starts the count again");
+        await answers(503, 503, 503, 503);
+        assert.deepEqual(closed, [], "an outage closes nothing");
+        await answers(429);
+        assert.deepEqual(closed, [["my-note:1", 4205]]);
+        sweeper.stop();
+        assert.equal(log.lines.warn.filter((line) => line.includes("throttled")).length, 1);
+    }
+});
 
 test("a sweep that can't reach Django logs one summary, not a line per document", async () => {
     const log = recorder();
@@ -931,9 +1078,10 @@ test("checkAccess maps every status, and reads an unparseable 200 as read-only",
     for (const status of [400, 403, 404]) {
         assert.deepEqual(await ask(answer(status)), { allow: false, code: 4403, reason: "Forbidden" }, String(status));
     }
-    for (const status of [302, 429, 500, 503]) {
+    for (const status of [302, 500, 503]) {
         assert.deepEqual(await ask(answer(status)), { allow: null, detail: `status=${status}` }, String(status));
     }
+    assert.deepEqual(await ask(answer(429)), { allow: null, detail: "status=429", throttled: true });
     assert.deepEqual(
         await ask(async () => {
             throw new Error("ECONNREFUSED");
