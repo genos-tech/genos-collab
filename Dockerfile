@@ -8,7 +8,7 @@ WORKDIR /app
 # one stored on the Railway service.
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
-COPY server.js logger.js logRedaction.js bodyReplace.js codeBlockLanguage.js threadsRead.js threadsWrite.js threadsCreate.js threadsDelete.js blockEdit.js access.js tokenVerify.js viewerComments.js serverOnlyMetadata.js commentAuthors.js transport.js documentForget.js floodLimits.js securityHeaders.js orphanSweep.js sweep-orphans.js cron-sweep-orphans.js ./
+COPY server.js logger.js logRedaction.js bodyReplace.js codeBlockLanguage.js threadsRead.js threadsWrite.js threadsCreate.js threadsDelete.js blockEdit.js access.js tokenVerify.js viewerComments.js serverOnlyMetadata.js commentAuthors.js transport.js documentForget.js floodLimits.js cloudflare.js securityHeaders.js orphanSweep.js sweep-orphans.js cron-sweep-orphans.js ./
 # The process is not root and can only read the code, which stays root's (MIP-3828).
 USER node
 EXPOSE 8891

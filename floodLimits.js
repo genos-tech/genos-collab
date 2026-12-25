@@ -13,12 +13,15 @@
 // writes the front of that header, so it could dodge the limit by changing it
 // on every connect, or get a neighbour banned by sending theirs. Here the
 // address is the entry our own proxy appended (COLLAB_TRUSTED_PROXY_HOPS from
-// the right; Railway's edge is one hop). Addresses are held in memory for the
-// window only and never logged.
+// the right; Railway's edge is one hop). With TRUST_CLOUDFLARE_IP=1 and that
+// entry inside Cloudflare's ranges, it is the visitor's address Cloudflare
+// reports (cloudflare.js). Addresses are held in memory for the window only and
+// never logged.
 
 import * as Y from "yjs";
 import * as decoding from "lib0/decoding";
 import { MessageTooBig, Forbidden } from "@hocuspocus/common";
+import { visitorAddress } from "./cloudflare.js";
 
 // Hocuspocus MessageType: Sync = 0. y-protocols sync: step1 = 0, step2 = 1, update = 2.
 const MESSAGE_SYNC = 0;
@@ -31,6 +34,7 @@ export const DEFAULTS = {
     connectsPerMinute: 120,
     banSeconds: 120,
     trustedProxyHops: 1,
+    trustCloudflare: false,
 };
 
 // Number from the environment; unset or blank is the default, 0 is "off" where
@@ -53,18 +57,31 @@ export function limitsFromEnv(env = process.env, logger) {
         connectsPerMinute: envInt(env, "COLLAB_CONNECTS_PER_MINUTE", DEFAULTS.connectsPerMinute, logger),
         banSeconds: envInt(env, "COLLAB_CONNECT_BAN_SECONDS", DEFAULTS.banSeconds, logger),
         trustedProxyHops: envInt(env, "COLLAB_TRUSTED_PROXY_HOPS", DEFAULTS.trustedProxyHops, logger),
+        // The name and the accepted values are genos-sockets' and genos-api's.
+        trustCloudflare: ["1", "true", "yes", "on"].includes(
+            String(env.TRUST_CLOUDFLARE_IP ?? "")
+                .trim()
+                .toLowerCase(),
+        ),
     };
 }
 
-/** The client address as the trusted proxy saw it. */
-export function clientIp(request, trustedProxyHops) {
+/**
+ * The client address as the trusted proxy saw it. With `trustCloudflare`, and
+ * Cloudflare in front, the last entry is an edge shared by many visitors, so the
+ * address Cloudflare reports is used instead.
+ */
+export function clientIp(request, trustedProxyHops, trustCloudflare = false) {
     const forwarded = String(request?.headers?.["x-forwarded-for"] ?? "");
     const parts = forwarded
         .split(",")
         .map((p) => p.trim())
         .filter(Boolean);
     if (trustedProxyHops > 0 && parts.length >= trustedProxyHops) {
-        return parts[parts.length - trustedProxyHops].slice(0, 64);
+        const visitor = trustCloudflare
+            ? visitorAddress(parts.at(-1), request.headers["cf-connecting-ip"])
+            : null;
+        return visitor ?? parts[parts.length - trustedProxyHops].slice(0, 64);
     }
     return String(request?.socket?.remoteAddress ?? "unknown").slice(0, 64);
 }
@@ -168,7 +185,7 @@ export function withFloodLimits(hooks, { limits = limitsFromEnv(), logger, now =
         ...hooks,
 
         async onConnect(payload) {
-            const ip = clientIp(payload.request, limits.trustedProxyHops);
+            const ip = clientIp(payload.request, limits.trustedProxyHops, limits.trustCloudflare);
             if (refuseConnect(ip)) {
                 logger?.warn(
                     `connection refused: too many attempts from one address (limit ${limits.connectsPerMinute}/min, ban ${limits.banSeconds}s)`,
