@@ -10,7 +10,9 @@
 //     `comment--<hash>` because the mark may overlap itself (`excludes: ""`).
 // So "read-only" can't mean "no updates at all" without breaking comments.
 // It means: an update from a viewer is applied only if, once applied, the
-// document reads exactly as before apart from those two things.
+// document reads exactly as before apart from those two things, and what
+// changed in the threads is something the editor lets this person do: write
+// and change comments of their own, react, resolve, delete.
 //
 // The test is on CONTENT, not on the update's encoding: apply the update to
 // a throwaway copy and compare what the document says, before and after,
@@ -21,6 +23,7 @@
 import * as Y from "yjs";
 import * as decoding from "lib0/decoding";
 import { MessageType, OutgoingMessage } from "@hocuspocus/server";
+import { userKey } from "./commentAuthors.js";
 
 // YjsThreadStore's map (genos-frontend `useCollaborativeBlockNote`).
 export const THREADS_ROOT = "threads";
@@ -46,7 +49,7 @@ export function applyViewerComment({ connection, document, message, logger }) {
     } catch {
         return;
     }
-    if (change === null || !isCommentOnlyUpdate(document, change.update)) {
+    if (change === null || !isCommentOnlyUpdate(document, change.update, connection.context?.userId)) {
         if (change !== null) {
             logger.warn(`refused a read-only edit user=${connection.context?.userId} doc=${document.name}`);
         }
@@ -78,24 +81,128 @@ export function readDocumentChange(message) {
     return { step: step === SYNC_STEP_2 ? "step2" : "update", update: decoding.readVarUint8Array(decoder) };
 }
 
-// True when applying `update` to `doc` changes nothing but comment threads
-// and comment marks. `doc` itself is not touched.
-export function isCommentOnlyUpdate(doc, update) {
+// True when applying `update` to `doc` changes nothing but comment marks and
+// what `userId` may change in the comment threads. `doc` itself is not touched.
+export function isCommentOnlyUpdate(doc, update, userId) {
     const probe = new Y.Doc();
     try {
         Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
         const before = readable(probe);
+        const threads = threadEntries(probe);
         Y.applyUpdate(probe, update);
         // Structs whose dependencies are missing wait in `pending` and are
         // integrated later, when the rest arrives — unseen by this check.
         // So an update that can't be judged in full is not a comment.
         if (probe.store.pendingStructs !== null || probe.store.pendingDs !== null) return false;
-        return readable(probe) === before;
+        return readable(probe) === before && mayChangeThreads(threads, threadEntries(probe), userKey(userId));
     } catch {
         return false;
     } finally {
         probe.destroy();
     }
+}
+
+// What the threads hold, by entry: every thread and comment is an entry of the
+// document with an id of its own, which a copy or a replacement never shares.
+// "The same comment" below means the same entry, not the same text.
+function threadEntries(doc) {
+    const root = doc.getMap(THREADS_ROOT);
+    // A map has keys only; a list in the same root is nothing the editor writes.
+    const strays = [];
+    for (let item = root._start; item !== null; item = item.right) {
+        if (!item.deleted) strays.push(entryId(item));
+    }
+    const threads = new Map();
+    for (const [key, item] of root._map) {
+        if (!item.deleted) threads.set(entryId(item), snapshot(item.content.getContent()[item.length - 1], key));
+    }
+    return { strays: stable(strays), threads };
+}
+
+const entryId = (item, at = 0) => `${item.id.client}:${item.id.clock + at}`;
+
+// A thread as plain data, or only `odd` when it has another shape than the editor's.
+function snapshot(thread, key) {
+    if (!(thread instanceof Y.Map) || !(thread.get("comments") instanceof Y.Array)) {
+        return { odd: stable([key, tagged(thread)]) };
+    }
+    const comments = new Map();
+    for (let item = thread.get("comments")._start; item !== null; item = item.right) {
+        if (item.deleted) continue;
+        item.content.getContent().forEach((comment, i) => comments.set(entryId(item, i), commentSnapshot(comment)));
+    }
+    return { fields: fieldsOf(thread, ["comments"]), comments };
+}
+
+function commentSnapshot(comment) {
+    if (!(comment instanceof Y.Map)) return { odd: stable(tagged(comment)) };
+    const byUser = comment.get("reactionsByUser");
+    const reactions = new Map();
+    if (byUser instanceof Y.Map) {
+        for (const [key, reaction] of byUser) {
+            const by = reaction instanceof Y.Map ? userKey(reaction.get("userId")) : "";
+            reactions.set(key, { by, all: stable(tagged(reaction)) });
+        }
+    }
+    const kept = byUser === undefined || byUser instanceof Y.Map ? ["reactionsByUser"] : [];
+    return { by: userKey(comment.get("userId")), fields: fieldsOf(comment, kept), reactions };
+}
+
+const fieldsOf = (map, without) =>
+    new Map([...map].filter(([key]) => !without.includes(key)).map(([key, v]) => [key, stable(tagged(v))]));
+
+// A value with its kind, so that a shared map and a plain object with the same
+// content (which the editor reads differently) are not taken for the same.
+function tagged(v) {
+    return v instanceof Y.AbstractType ? { type: v.constructor.name, is: typeValue(v) } : { is: v };
+}
+
+const changedKeys = (before, after) =>
+    [...new Set([...before.keys(), ...after.keys()])].filter((key) => before.get(key) !== after.get(key));
+
+// What `resolveThread`, `unresolveThread` and a new or deleted comment write.
+const THREAD_STATE = ["resolved", "resolvedUpdatedAt", "resolvedBy", "updatedAt"];
+// What changing one's own comment writes, besides its reactions.
+const OWN_COMMENT = ["body", "metadata", "updatedAt", "deletedAt"];
+
+// May `me` make this change? As the editor has it for a viewer today: anybody
+// may resolve, reopen and delete; words, and the name on them, are one's own.
+function mayChangeThreads(before, after, me) {
+    if (before.strays !== after.strays) return false;
+    for (const [id, now] of after.threads) {
+        const was = before.threads.get(id);
+        if (now.odd !== undefined || was?.odd !== undefined) {
+            if (now.odd !== was?.odd) return false;
+            continue;
+        }
+        const changed = changedKeys(was?.fields ?? new Map(), now.fields);
+        if (was && !changed.every((key) => THREAD_STATE.includes(key))) return false;
+        if (changed.includes("resolvedBy") && !isMine(now.fields.get("resolvedBy"), me)) return false;
+        for (const [commentId, comment] of now.comments) {
+            if (!mayChangeComment(was?.comments.get(commentId), comment, me)) return false;
+        }
+    }
+    return true;
+}
+
+function mayChangeComment(was, now, me) {
+    if (now.odd !== undefined || was?.odd !== undefined) return now.odd === was?.odd;
+    const changed = changedKeys(was?.fields ?? new Map(), now.fields);
+    const own = me !== "" && now.by === me && (!was || was.by === me);
+    if (!own && (!was || changed.length > 0)) return false;
+    if (was && !changed.every((key) => OWN_COMMENT.includes(key))) return false;
+    for (const key of new Set([...(was?.reactions.keys() ?? []), ...now.reactions.keys()])) {
+        const [old, current] = [was?.reactions.get(key), now.reactions.get(key)];
+        if (old?.all === current?.all) continue;
+        if (me === "" || (old && old.by !== me) || (current && current.by !== me)) return false;
+    }
+    return true;
+}
+
+// Is this field (as `fieldsOf` keeps it) nobody's name, or `me`?
+function isMine(field, me) {
+    const name = field === undefined ? undefined : JSON.parse(field).is;
+    return name === undefined || name === null || (me !== "" && userKey(name) === me);
 }
 
 // Everything a reader of `doc` can see except comments, as one string.

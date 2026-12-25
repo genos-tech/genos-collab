@@ -7,7 +7,7 @@
 // removed from a project or a note's share list kept reading and writing
 // until they closed the tab.
 
-import { Forbidden, Unauthorized } from "@hocuspocus/common";
+import { Forbidden, ResetConnection, Unauthorized } from "@hocuspocus/common";
 import { makeTokenVerifier } from "./tokenVerify.js";
 import { applyViewerComment } from "./viewerComments.js";
 import { guardClientComments } from "./serverOnlyMetadata.js";
@@ -111,7 +111,7 @@ export async function checkAccessBatch({ baseUrl, documentNames, token, fetchImp
         return all({ allow: null, detail: noAnswerDetail(err, timeoutMs) });
     }
     if (res.status === 401) return all({ allow: false, ...Unauthorized });
-    if (res.status === 429 || res.status > 500) return all({ allow: null, detail: `status=${res.status}` });
+    if (res.status === 429 || res.status > 500) return all(noAnswerFrom(res.status));
     if (res.status !== 200) return null;
     const results = (await res.json().catch(() => undefined))?.results;
     if (!results || typeof results !== "object") return null;
@@ -129,6 +129,10 @@ function noAnswerDetail(err, timeoutMs) {
         : `fetch failed: ${err?.cause?.code ?? err?.message}`;
 }
 
+// A status that says nothing about access. `throttled`: the person is over
+// their own request limit, as opposed to an api that is down.
+const noAnswerFrom = (status) => ({ allow: null, detail: `status=${status}`, ...(status === 429 && { throttled: true }) });
+
 // Django's status (and, for a 200, its body) for one document, as a verdict.
 function verdictFrom(status, body) {
     if (status === 200) {
@@ -139,7 +143,7 @@ function verdictFrom(status, body) {
     // with it; the client reconnects once it holds a fresh one.
     if (status === 401) return { allow: false, ...Unauthorized };
     if (status === 400 || status === 403 || status === 404) return { allow: false, ...Forbidden };
-    return { allow: null, detail: `status=${status}` };
+    return noAnswerFrom(status);
 }
 
 // `checkAccess` for opening a document: a no-answer is asked again after each
@@ -163,11 +167,18 @@ export async function checkAccessForOpen({
 // connection doesn't arrive at Django as one burst.
 const SWEEP_CONCURRENCY = 8;
 
+// A 429 is no outage: the person's own requests used up their limit, so they
+// decide how long it lasts. After this many re-checks in a row without a real
+// answer for that reason the connection is closed, and opening again asks first.
+export const MAX_THROTTLED_CHECKS = 3;
+
 // Re-ask Django about every open connection, every `intervalMs`:
 //   - refused (left the project, unshared, token expired) → closed;
 //   - role changed → `readOnly` follows it in place (Hocuspocus reads it on
 //     every incoming update, so no reconnect is needed);
-//   - no answer → left alone. The connection was let in by a real check, and
+//   - no answer, `MAX_THROTTLED_CHECKS` times in a row because the person is
+//     over their request limit → closed;
+//   - any other no answer → left alone. The connection was let in by a real check, and
 //     a Django blip must not drop every open editor at once. A sweep that
 //     got no answer says so in ONE warning (how many checks, and why), not
 //     one error per document: a deploy used to print a line per open
@@ -176,6 +187,7 @@ const SWEEP_CONCURRENCY = 8;
 // server's own writes are never re-checked.
 export function startAccessRecheck({ instance, check, checkMany, intervalMs, logger }) {
     let running = false;
+    const throttled = new WeakMap(); // connection → 429s in a row
 
     // The verdicts by `documentName\ntoken`, for every pair a batch answered.
     async function askInBatches(queue) {
@@ -237,7 +249,19 @@ export function startAccessRecheck({ instance, check, checkMany, intervalMs, log
                     const verdict = token
                         ? await verdictFor(document.name, token)
                         : { allow: false, ...Unauthorized };
-                    if (verdict.allow === null) continue;
+                    if (verdict.allow === null) {
+                        if (!verdict.throttled) continue;
+                        const times = (throttled.get(connection) ?? 0) + 1;
+                        throttled.set(connection, times);
+                        if (times < MAX_THROTTLED_CHECKS) continue;
+                        logger.warn(
+                            `closed after ${times} throttled access checks ` +
+                                `user=${connection.context?.userId} doc=${document.name}`,
+                        );
+                        connection.close(ResetConnection);
+                        continue;
+                    }
+                    throttled.delete(connection);
                     if (verdict.allow === false) {
                         logger.warn(
                             `revoked user=${connection.context?.userId} doc=${document.name} code=${verdict.code}`,

@@ -70,9 +70,10 @@ and reconnects.
    `comment` mark on the text — so [`viewerComments.js`](viewerComments.js)
    applies a viewer's update itself when, applied to a throwaway copy, it
    leaves the document reading exactly as before apart from comment threads
-   and comment marks. Any other change in the same update, or an update that
-   can't be judged in full (structs waiting on missing dependencies), is
-   refused whole.
+   and comment marks, and the threads changed only as the editor lets a viewer
+   change them: comments and reactions of their own, resolve, reopen, delete.
+   Any other change in the same update, or an update that can't be judged in
+   full (structs waiting on missing dependencies), is refused whole.
 
    **Server-only comment metadata** ([`serverOnlyMetadata.js`](serverOnlyMetadata.js),
    MIP-1752). genos-api's MCP comment writes stamp `metadata.via = {kind, app?}`,
@@ -102,10 +103,13 @@ and reconnects.
    - **refused** → closed with `4403 Forbidden`, or `4401 Unauthorized` for
      an expired token (the provider then stops retrying with it);
    - **role changed** → `readOnly` follows it in place, no reconnect;
-   - **no answer** (Django down, 429, 5xx) → left alone. The connection was let in
+   - **no answer** (Django down, 5xx) → left alone. The connection was let in
      by a real check, and a Django blip must not drop every open editor. The
      sweep logs it as one warning (how many checks, and why), not a line per
-     document.
+     document;
+   - **429** (the person is over their own request limit) three re-checks in a
+     row, with no real answer between them → closed with `4205`. The provider
+     reconnects, and opening asks Django first.
 
 4. **Load / store state.** The
    [`@hocuspocus/extension-database`](https://tiptap.dev/docs/hocuspocus/server/extensions#database)
