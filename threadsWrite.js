@@ -21,7 +21,7 @@
 // What this module adds, in the same transaction as the write (so what it
 // checked is what it changed):
 // - the thread exists and is not soft-deleted;
-// - **who may resolve**: the thread's author (`comments[0].userId`, kept even
+// - **who may resolve**: the thread's author (the first comment's `userId`, kept even
 //   when that comment was soft-deleted) or, when genos-api says so
 //   (`mayResolveAny`, true for the note's owner), anyone. This is NARROWER than
 //   the editor: `DefaultThreadStoreAuth.canResolveThread` is `true`, so in the app
@@ -160,8 +160,39 @@ const liveThread = (doc, threadId) => {
     return yThread;
 };
 
+// A browser writes the threads, so a list can hold what is no comment. The editor's store reads every
+// entry as one and throws on the others, which made a reply or a resolve fail (MIP-3739).
+const isComment = (entry) => {
+    const reactions = entry instanceof Y.Map ? entry.get("reactionsByUser") : null;
+    return reactions instanceof Y.Map && [...reactions.values()].every((reaction) => reaction instanceof Y.Map);
+};
+const commentList = (thread) => {
+    const list = thread.get("comments");
+    return list instanceof Y.Array ? list : null;
+};
+const commentsIn = (thread) => commentList(thread)?.toArray().filter(isComment) ?? [];
+
+// The threads as the editor's store is given them: it reads only the comments, and it writes to the
+// document itself, so nothing is taken out of a list.
+const readableThreads = (threads) => ({
+    doc: threads.doc,
+    set: (id, thread) => threads.set(id, thread),
+    get: (id) => {
+        const thread = threads.get(id);
+        if (!(thread instanceof Y.Map)) return thread;
+        const comments = {
+            map: (read) => commentsIn(thread).map((entry) => read(entry)),
+            push: (entries) => commentList(thread).push(entries),
+        };
+        return {
+            get: (key) => (key === "comments" ? comments : thread.get(key)),
+            set: (key, value) => thread.set(key, value),
+        };
+    },
+});
+
 export const newStore = (doc, userId) =>
-    new YjsThreadStore(userId, doc.getMap(THREADS_ROOT), new DefaultThreadStoreAuth(userId, "comment"));
+    new YjsThreadStore(userId, readableThreads(doc.getMap(THREADS_ROOT)), new DefaultThreadStoreAuth(userId, "comment"));
 
 export const run = async (instance, documentName, write) => {
     const connection = await instance.openDirectConnection(documentName, { userId: "genos-api" });
@@ -202,7 +233,9 @@ export const handleReplyThread = ({ request, instance, loadState, secret, logger
 
         const result = await run(instance, documentName, (doc) => {
             const yThread = liveThread(doc, threadId);
-            const comments = yThread.get("comments");
+            const comments = commentList(yThread);
+            // A thread without a list of comments has nowhere to put a reply.
+            if (!comments) throw new HttpError(404, "thread not found");
             const before = comments.length;
             // The editor's own addComment: ids, times, reactions and the thread's updatedAt.
             // Nothing inside it awaits, so by the time it returns the write is made; a failure
@@ -215,7 +248,7 @@ export const handleReplyThread = ({ request, instance, loadState, secret, logger
                 ok: true,
                 commentId: comments.get(before).get("id"),
                 threadResolved: yThread.get("resolved") === true,
-                commentCount: comments.length,
+                commentCount: commentsIn(yThread).length,
             };
         });
         logger.info(`replied doc=${documentName} thread=${threadId}`);
@@ -235,9 +268,9 @@ export const handleResolveThread = ({ request, instance, loadState, secret, logg
                 const by = yThread.get("resolvedBy");
                 return { ok: true, resolved: true, alreadyResolved: true, resolvedBy: typeof by === "string" ? by : null };
             }
-            const comments = yThread.get("comments");
-            const first = comments && comments.length > 0 ? comments.get(0) : null;
-            const author = first ? first.get("userId") : null;
+            // The first entry that names a writer, also one the editor's store could not read.
+            const named = (entry) => entry instanceof Y.Map && typeof entry.get("userId") === "string";
+            const author = commentList(yThread)?.toArray().find(named)?.get("userId") ?? null;
             if (!payload.mayResolveAny && author !== userId) {
                 throw new HttpError(403, "only the thread's author or the note's owner can resolve it");
             }

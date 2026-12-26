@@ -445,3 +445,63 @@ test("a task body's thread can be replied to and resolved, as a note's can (MIP-
     assert.equal(store.getThread(threadId).resolved, true);
     assert.equal(store.getThread(threadId).comments.length, 2);
 });
+
+// An entry of a thread's comment list that is not a comment (MIP-3739): what a browser can write there.
+// The editor's store reads every entry as a comment, so a reply or a resolve used to fail on it.
+const BROKEN = [
+    ["null", () => null],
+    ["a string", () => "not a comment"],
+    ["a plain object", () => ({ id: "p", userId: AUTHOR })],
+    ["a map with no reactions", () => new Y.Map([["id", "m"]])],
+    [
+        "a map with a broken reaction",
+        () => new Y.Map([["id", "r"], ["reactionsByUser", new Y.Map([["x", null]])]]),
+    ],
+];
+
+const noteWithBrokenThread = async (entry, at) => {
+    const note = await noteWithThread();
+    const doc = reload(note.name);
+    const comments = doc.getMap("threads").get(note.threadId).get("comments");
+    comments.insert(at ?? comments.length, [entry()]);
+    stored.set(note.name, Y.encodeStateAsUpdate(doc));
+    return note;
+};
+
+for (const [what, entry] of BROKEN) {
+    for (const at of [0, undefined]) {
+        const where = at === 0 ? "first" : "last";
+        test(`a thread with ${what} as its ${where} entry takes a reply and is resolved; the entry stays`, async () => {
+            const { name, threadId } = await noteWithBrokenThread(entry, at);
+            const before = reload(name).getMap("threads").get(threadId).get("comments").toJSON();
+
+            const replied = await reply({ documentName: name, threadId, userId: OWNER, text: "Six months." });
+            assert.equal(replied.status, 200);
+            const out = await replied.json();
+            assert.equal(out.commentCount, 2);
+
+            const done = await resolve({ documentName: name, threadId, userId: AUTHOR, mayResolveAny: false });
+            assert.equal(done.status, 200);
+            assert.equal((await done.json()).resolved, true);
+
+            const yThread = reload(name).getMap("threads").get(threadId);
+            const after = yThread.get("comments").toJSON();
+            assert.deepEqual(after.slice(0, before.length), before);
+            assert.equal(after.length, before.length + 1);
+            assert.equal(yThread.get("comments").get(after.length - 1).get("id"), out.commentId);
+            assert.equal(yThread.get("resolvedBy"), AUTHOR);
+        });
+    }
+}
+
+test("a thread whose comment list is not a list is not there for a reply", async () => {
+    const { name, threadId } = await noteWithThread();
+    const doc = reload(name);
+    doc.getMap("threads").get(threadId).set("comments", "gone");
+    stored.set(name, Y.encodeStateAsUpdate(doc));
+
+    const res = await reply({ documentName: name, threadId, userId: OWNER, text: "Hello." });
+    assert.equal(res.status, 404);
+    const done = await resolve({ documentName: name, threadId, userId: OWNER, mayResolveAny: true });
+    assert.equal(done.status, 200);
+});
