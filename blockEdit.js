@@ -6,7 +6,7 @@
 //     -> { ok, op, blockId, newBlockIds, blocks }
 //
 // where `op` is `replace` (the block and its children become `blocks`), `insert_after` (`blocks`
-// become its next siblings) or `delete`.
+// become its next siblings), `insert_before` (its previous siblings, MIP-4248) or `delete`.
 //
 // **Why it runs here and not in genos-api.** The editor autosaves a note's `body` to the API after a
 // pause, so the API's copy can lag what a person has just typed. An API-side splice would push the
@@ -56,7 +56,7 @@ export const TRANSACTION_ORIGIN = "api-block-edit";
 const ALLOWED_DOCUMENT = /^(my-note|task-note|chat-note):[1-9][0-9]*$/;
 // BlockNote ids are uuids; accept the same safe shape the api accepts when it names one.
 const BLOCK_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const OPS = ["replace", "insert_after", "delete"];
+const OPS = ["replace", "insert_after", "insert_before", "delete"];
 const MAX_NEW_BLOCKS = 200;
 const MAX_TEXT_CHARS = 500;
 
@@ -268,12 +268,12 @@ export const editBlock = (doc, { blockId, op, blocks: rawBlocks, baseBlockHash }
         doc.transact(() => {
             const group = container.parent;
             const index = group.toArray().indexOf(container);
-            if (op !== "insert_after") group.delete(index, 1);
+            if (op === "replace" || op === "delete") group.delete(index, 1);
             if (converted) {
                 const clones = converted.containers.map((c) => c.clone());
                 // The replaced block's first successor keeps its id, so a link to the block still opens it.
                 if (op === "replace") clones[0].setAttribute("id", blockId);
-                group.insert(op === "replace" ? index : index + 1, clones);
+                group.insert(op === "insert_after" ? index + 1 : index, clones);
             } else if (group.length === 0) {
                 // The doc (and a nested group) must keep at least one block: the top level gets an empty
                 // paragraph (same rule as `applyBlocksToDoc`), a nested group that lost its last child goes.

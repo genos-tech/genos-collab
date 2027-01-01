@@ -218,7 +218,7 @@ and reconnects.
    `POST /internal/documents/edit-block` with
    `{documentName, blockId, op, blocks?, baseBlockHash?}`
    ([`blockEdit.js`](blockEdit.js)), `op` being `replace` (the block and its
-   children become `blocks`), `insert_after` or `delete`. It runs HERE, on the
+   children become `blocks`), `insert_after`, `insert_before` or `delete`. It runs HERE, on the
    live doc, because the editor autosaves a note's `body` to genos-api only
    after a pause: a splice made on the API's copy and pushed back whole could
    undo words typed seconds ago in other blocks.

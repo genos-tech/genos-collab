@@ -216,6 +216,22 @@ test("insert_after puts new blocks right after the target as siblings", async ()
     ]);
 });
 
+test("insert_before puts new blocks right before the target as siblings", async () => {
+    const name = seed();
+    const out = await (await edit({ documentName: name, blockId: "b-intro", op: "insert_before", blocks: [para("new one"), para("new two")] })).json();
+    assert.equal(out.newBlockIds.length, 2);
+    assert.equal(out.blocks[2].id, "b-intro");
+    assert.deepEqual((await texts(name)).map((t) => t.split(":")[1]), [
+        "new one",
+        "new two",
+        "Intro",
+        "first paragraph",
+        "parent item",
+        "child item",
+        "last paragraph",
+    ]);
+});
+
 test("delete removes the block and its children, and only them", async () => {
     const name = seed();
     const out = await (await edit({ documentName: name, blockId: "b-list", op: "delete" })).json();
