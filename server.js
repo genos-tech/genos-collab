@@ -8,6 +8,7 @@ import { POOL_LIMITS, commentAuthors } from "./commentAuthors.js";
 import { READ_THREADS_PATH, handleReadThreads } from "./threadsRead.js";
 import { REPLY_THREAD_PATH, RESOLVE_THREAD_PATH, handleReplyThread, handleResolveThread } from "./threadsWrite.js";
 import { CREATE_THREAD_PATH, handleCreateThread } from "./threadsCreate.js";
+import { documentStore } from "./documentStore.js";
 import { DELETE_COMMENT_PATH, handleDeleteComment } from "./threadsDelete.js";
 import { EDIT_BLOCK_PATH, READ_BLOCKS_PATH, handleEditBlock, handleReadBlocks } from "./blockEdit.js";
 import { FORGET_DOCUMENT_PATH, handleForgetDocument } from "./documentForget.js";
@@ -165,6 +166,9 @@ if (!(Number.isInteger(ACCESS_RECHECK_MS) && ACCESS_RECHECK_MS > 0)) {
     process.exit(1);
 }
 
+// Reads and writes yjs_documents (documentStore.js).
+const documents = documentStore({ pool, logger });
+
 const server = new Hocuspocus({
     port: PORT,
     // IPv6 and IPv4 both. Railway's private network is IPv6-only on legacy
@@ -233,27 +237,14 @@ const server = new Hocuspocus({
     extensions: [
         nosniffExtension,
         new Database({
-            async fetch({ documentName }) {
-                const result = await pool.query(
-                    "SELECT data FROM yjs_documents WHERE document_name = $1",
-                    [documentName],
-                );
-                if (result.rows.length > 0) {
-                    return new Uint8Array(result.rows[0].data);
-                }
-                return null;
-            },
-
-            async store({ documentName, state }) {
-                await pool.query(
-                    `INSERT INTO yjs_documents (document_name, data, updated_at)
-           VALUES ($1, $2, NOW())
-           ON CONFLICT (document_name)
-           DO UPDATE SET data = $2, updated_at = NOW()`,
-                    [documentName, Buffer.from(state)],
-                );
-            },
+            fetch: (data) => documents.fetch(data),
+            store: (data) => documents.store(data),
         }),
+        {
+            async afterUnloadDocument({ documentName }) {
+                documents.forget(documentName);
+            },
+        },
     ],
 });
 

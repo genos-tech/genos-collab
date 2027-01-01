@@ -377,6 +377,9 @@ Configured on the Railway service (declared in genos-platform `.railway/railway.
 - **Health check:** `/` (120s timeout). It answers only once Postgres is
   reachable, so a deploy that can't connect keeps the previous one serving.
 - **Restart policy:** `ON_FAILURE`
+- **Instances:** one. Two people on different instances do not see each other's
+  typing, as nothing passes it between them. A save keeps what another process
+  saved (`documentStore.js`), so a deploy's hand-over loses nothing.
 
 Railway provides `PORT`; set `JWT_SECRET`, `COLLAB_INTERNAL_SECRET`,
 `DJANGO_BASE_URL`, and the `PG_*` variables (or point them at a Railway
