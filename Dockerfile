@@ -1,6 +1,6 @@
 # node:24-trixie-slim (Node 24, Debian 13), pinned by digest (MIP-2269): a re-tagged image cannot change
 # what we build on. Dependabot (docker) moves the digest when the tag is rebuilt.
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
 WORKDIR /app
 # `npm ci` installs exactly what package-lock.json says (MIP-727). The
 # `npm install` this replaces re-resolved every range on each build, so
