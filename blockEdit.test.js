@@ -162,6 +162,7 @@ test("inlineText reads text runs, links, tables and chips", () => {
         "c1 | c2"
     );
     assert.equal(inlineText(null), "");
+    assert.equal(inlineText([{ type: "text", text: "is ", styles: {} }, { type: "math", props: {}, content: "E=mc^2" }]), "is E=mc^2");
 });
 
 // ---- editing: what it changes ---------------------------------------------------------------

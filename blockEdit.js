@@ -76,6 +76,8 @@ export const inlineText = (content) => {
     if (Array.isArray(content.content)) return inlineText(content.content);
     const p = content.props || {};
     switch (content.type) {
+        case "math": // its source is a plain string, not a list of runs
+            return typeof content.content === "string" ? content.content : "";
         case "mention":
             return `@${p.userName ?? ""}`;
         case "mentionGroup":
